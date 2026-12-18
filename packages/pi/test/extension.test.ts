@@ -29,7 +29,7 @@ test("command registers (pi, permissions, name), connects, saves state keyed by 
   assert.equal(r.inbound, true); assert.equal(r.permissions, true);
   assert.equal(r.machine, "box"); assert.match(r.agentLabel, /proj/);
   assert.equal(r.reclaimToken, undefined);
-  assert.deepEqual(loadState("pi", "sess-1", { home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1" });
+  assert.deepEqual(loadState("pi", "sess-1", { home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1", permissions: true });
   assert.ok(ctx.notes.some((n: any) => n.m.includes("rs-aaaa")));
   assert.ok(client.onMessage);
 });
@@ -116,7 +116,8 @@ test("@rs- prompt: sent via client, note shown without a turn, prompt blocked", 
   assert.equal(m.message.content, wrapSent("rs-bbbb"));
   assert.equal(m.message.display, true);
   assert.deepEqual(m.options, { triggerTurn: false });
-  assert.ok(client.transcript.every((e) => e.role !== "user"));
+  // the broker writes the sent note itself: only what the user typed is mirrored, never a second note
+  assert.deepEqual(client.transcript, [{ role: "user", text: "@rs-bbbb please run the tests" }]);
 });
 
 test("@rs- send error is shown, prompt still blocked, never silent", async () => {
@@ -490,3 +491,29 @@ test("terminal answered first while the ask was pending, then the broker says 40
   assert.equal(pi.customMessages.at(-1)!.options.triggerTurn, false);
 });
 
+
+test("resume keeps the permissions opt-out: --no-permissions stays off after session_start", async () => {
+  const a = await start({}, "--no-permissions");
+  assert.deepEqual(loadState("pi", "sess-1", { home: a.home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1", permissions: false });
+  const s = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-keep", reclaim_token: "t", permissions: false }, s.deps.stateOpts);
+  createExtension(s.pi as any, s.deps as any);
+  await s.pi.emit("session_start", { reason: "resume" }, s.ctx);
+  assert.equal(s.clients[0]!.registered[0].permissions, false);
+  const r = await s.pi.emit("tool_call", { toolName: "bash", toolCallId: "c", input: { command: "ls" } }, s.ctx);
+  assert.equal(r, undefined);
+  assert.equal(s.clients[0]!.asked.length, 0);
+});
+
+test("resume with permissions on, or with an old state file without the flag (default off)", async () => {
+  const s = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-keep", reclaim_token: "t", permissions: true }, s.deps.stateOpts);
+  createExtension(s.pi as any, s.deps as any);
+  await s.pi.emit("session_start", { reason: "resume" }, s.ctx);
+  assert.equal(s.clients[0]!.registered[0].permissions, true);
+  const o = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-keep", reclaim_token: "t" }, o.deps.stateOpts);
+  createExtension(o.pi as any, o.deps as any);
+  await o.pi.emit("session_start", { reason: "resume" }, o.ctx);
+  assert.equal(o.clients[0]!.registered[0].permissions, false);
+});

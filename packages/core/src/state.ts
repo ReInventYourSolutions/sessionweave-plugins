@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export interface PersistedState { remote_session_id: string; reclaim_token: string }
+/** `permissions`: whether Cockpit approval was on; a resume must not turn it on again. Absent in older files (treat as off). */
+export interface PersistedState { remote_session_id: string; reclaim_token: string; permissions?: boolean }
 export interface StateOptions { /** Home directory; injectable for tests. Defaults to os.homedir(). */ home?: string }
 export interface Config { brokerUrl: string; accountToken: string }
 export interface ConfigFile { broker_url?: string; account_token?: string }
@@ -52,7 +53,10 @@ export function loadState(runtime: string, conversationId: string, opts?: StateO
   try {
     const v = JSON.parse(readFileSync(join(dir, fileName(conversationId)), "utf8"));
     if (v && typeof v.remote_session_id === "string" && typeof v.reclaim_token === "string") {
-      return { remote_session_id: v.remote_session_id, reclaim_token: v.reclaim_token };
+      return {
+        remote_session_id: v.remote_session_id, reclaim_token: v.reclaim_token,
+        ...(typeof v.permissions === "boolean" ? { permissions: v.permissions } : {}),
+      };
     }
   } catch { /* missing or corrupt: start fresh */ }
   return null;
@@ -63,6 +67,7 @@ export function saveState(runtime: string, conversationId: string, state: Persis
   ensureDir(dir, root);
   writeSecret(join(dir, fileName(conversationId)), JSON.stringify({
     remote_session_id: state.remote_session_id, reclaim_token: state.reclaim_token,
+    ...(typeof state.permissions === "boolean" ? { permissions: state.permissions } : {}),
   }));
 }
 

@@ -159,7 +159,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     convId = ctx.sessionManager.getSessionId();
     const c = deps.createClient({
       brokerUrl: cfg.brokerUrl, accountToken: cfg.accountToken,
-      persist: (s) => { try { saveState(RUNTIME, convId, s, deps.stateOpts); } catch { /* state is best effort */ } },
+      persist: (s) => { try { saveState(RUNTIME, convId, { ...s, permissions: o.permissions }, deps.stateOpts); } catch { /* state is best effort */ } },
     });
     try {
       const reg = await c.register({
@@ -255,7 +255,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     const saved = loadState(RUNTIME, ctx.sessionManager.getSessionId(), deps.stateOpts);
     if (!saved) return;
     starting = true;
-    try { await activate(ctx, { permissions: true, saved, auto: true }); } finally { starting = false; }
+    try { await activate(ctx, { permissions: saved.permissions === true, saved, auto: true }); } finally { starting = false; }
   });
 
   pi.on("session_shutdown", async () => {
@@ -275,7 +275,8 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       try {
         await client.send(m.to, m.text);
         show(wrapSent(m.to));
-        post([{ role: "note", text: `${wrapSent(m.to)} ${m.text}` }]);
+        // The broker already writes the sent note into this transcript; mirror what the user typed.
+        post([{ role: "user", text: event.text }]);
       } catch (e) {
         show(`[SessionWeave · not sent to @${m.to}] ${errText(e)}`);
       }

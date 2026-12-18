@@ -26,6 +26,8 @@ export interface Deps {
   hostname(): string;
   /** After the broker says the Cockpit answered first, how long to wait for that answer event. */
   cockpitAnswerWaitMs: number;
+  /** The first prompt of a session waits at most this long for a resume register call. */
+  resumeWaitMs: number;
 }
 
 const defaultDeps: Deps = {
@@ -33,6 +35,7 @@ const defaultDeps: Deps = {
   loadConfig: () => loadConfig(),
   hostname: () => osHostname(),
   cockpitAnswerWaitMs: DEFAULT_COCKPIT_ANSWER_WAIT_MS,
+  resumeWaitMs: 3000,
 };
 
 type Decision = "allow" | "deny";
@@ -154,7 +157,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     try { cfg = deps.loadConfig(); } catch (e) { show(sessionID, `[SessionWeave · ${(e as Error).message.replace(/^SessionWeave /, "")}. No reply needed.]`, o.wake); return; }
     const c = deps.createClient({
       brokerUrl: cfg.brokerUrl, accountToken: cfg.accountToken,
-      persist: (st) => { try { saveState(RUNTIME, sessionID, st, deps.stateOpts); } catch { /* state is best effort */ } },
+      persist: (st) => { try { saveState(RUNTIME, sessionID, { ...st, permissions: o.permissions }, deps.stateOpts); } catch { /* state is best effort */ } },
     });
     const s: Sess = {
       id: sessionID, client: c, permissionsOn: o.permissions, active: false,
@@ -167,12 +170,16 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       });
       sessions.set(sessionID, s);
       s.active = true;
-      const outcome = await c.connect(
+      // Never awaited: connect settles only on the first open or after the 120 s grace, and nothing else
+      // (a prompt, the shared event loop) may wait for that.
+      void c.connect(
         (m) => onMessage(s, m),
         (a) => onAnswer(s, a),
         { onExpired: (r) => onExpired(s, r), onError: (e) => show(sessionID, `[SessionWeave · remote control: ${errText(e)}]`) },
+      ).then(
+        (outcome) => { if (outcome === "expired") onExpired(s, "could not connect"); },
+        (e) => onExpired(s, errText(e)),
       );
-      if (outcome === "expired") { onExpired(s, "could not connect"); return; }
       let msg = `[SessionWeave · remote control is on: this session is @${reg.remoteSessionId}` +
         (o.permissions ? " (permission prompts are also asked in the Cockpit)" : "");
       if (o.saved && o.saved.remote_session_id !== reg.remoteSessionId) {
@@ -187,6 +194,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     }
   }
 
+  /** Resolves when the register call is done (not when connected). Callers that must not stall race it with a bound. */
   async function resumeIfSaved(sessionID: string): Promise<void> {
     if (sessions.has(sessionID) || starting.has(sessionID) || resumeTried.has(sessionID)) return;
     resumeTried.add(sessionID);
@@ -194,7 +202,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     try { saved = loadState(RUNTIME, sessionID, deps.stateOpts); } catch { /* none */ }
     if (!saved) return;
     starting.add(sessionID);
-    try { await activate(sessionID, { permissions: true, saved, wake: false }); } finally { starting.delete(sessionID); }
+    try { await activate(sessionID, { permissions: saved.permissions === true, saved, wake: false }); } finally { starting.delete(sessionID); }
   }
 
   async function endSession(s: Sess, tell: boolean): Promise<void> { // tell: the user typed "off", answer at once
@@ -267,7 +275,10 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
 
   // ---- prompts typed by the user: @rs-… interception ----
   await ctx.session.hook("prompt", async (e) => {
-    await resumeIfSaved(e.sessionID);
+    // At most `resumeWaitMs` for a resume register: a slow broker must not freeze the user's prompt.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([resumeIfSaved(e.sessionID), new Promise<void>((r) => { timer = setTimeout(r, deps.resumeWaitMs); })]);
+    if (timer) clearTimeout(timer);
     const s = live(e.sessionID);
     if (!s) return;
     if (e.metadata?.[MARK]) return; // ours
@@ -290,7 +301,8 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     try {
       await s.client.send(m.to, m.text);
       const note = wrapSent(m.to);
-      post(s, [{ role: "note", text: `${note} ${m.text}` }]);
+      // The broker already writes the sent note into the transcript; mirror what the user typed.
+      post(s, [{ role: "user", text }]);
       rewrite(note);
     } catch (err) {
       rewrite(`[SessionWeave · not sent to @${m.to}] ${errText(err)}`);
@@ -376,7 +388,8 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     const d = ev.data ?? {};
     switch (ev.type) {
       case "session.inbox.enqueued": {
-        await resumeIfSaved(d.sessionID);
+        // Not awaited: the single event loop serves every session of the server.
+        void resumeIfSaved(d.sessionID);
         const s = live(d.sessionID);
         if (!s || d.item?.type !== "user") return;
         const p = d.item.payload ?? {};

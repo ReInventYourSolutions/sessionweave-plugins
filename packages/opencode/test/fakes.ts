@@ -109,6 +109,7 @@ export function setup() {
     stateOpts: { home },
     hostname: () => "box",
     cockpitAnswerWaitMs: 50,
+    resumeWaitMs: 40,
   };
   return { oc, clients, home, deps };
 }

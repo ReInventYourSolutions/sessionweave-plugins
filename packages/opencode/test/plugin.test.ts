@@ -38,7 +38,7 @@ test("command turns remote control on for the invoking session only: registers o
   assert.equal(r.name, "myname"); assert.equal(r.runtime, "opencode");
   assert.equal(r.inbound, true); assert.equal(r.permissions, true);
   assert.equal(r.machine, "box"); assert.match(r.agentLabel, /proj/);
-  assert.deepEqual(loadState("opencode", S1, { home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1" });
+  assert.deepEqual(loadState("opencode", S1, { home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1", permissions: true });
   assert.equal(loadState("opencode", S2, { home }), null);
   const t = shown(oc);
   assert.ok(t.some((x) => x.includes("rs-aaaa")), t.join("|"));
@@ -176,7 +176,8 @@ test("@rs- prompt: sent via the client; the model only ever sees the sent note; 
   assert.ok(!e.prompt.text.includes("please check"));
   oc.emit("session.inbox.enqueued", enq(S1, wrapSent("rs-bbbb")));
   await tick(30);
-  assert.deepEqual(clients[0]!.transcript, [{ role: "note", text: `${wrapSent("rs-bbbb")} please check the build` }]);
+  // the broker writes the sent note itself: only what the user typed is mirrored, no second note
+  assert.deepEqual(clients[0]!.transcript, [{ role: "user", text: "@rs-bbbb please check the build" }]);
 });
 
 test("@rs- send error is shown to the user (never silent) and the model does not get the text", async () => {
@@ -416,6 +417,7 @@ test("connect outcome expired at start is reported", async () => {
   s.deps.createClient = (o: any) => { const c = new FakeClient(o); c.connectOutcome = "expired"; s.clients.push(c); return c as any; };
   await setupPlugin(s.oc.ctx, s.deps as any);
   await s.oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
+  await tick();
   assert.ok(shown(s.oc).some((x) => /stopped \(could not connect\)/.test(x)), shown(s.oc).join("|"));
 });
 
@@ -443,4 +445,54 @@ test("a deleted session ends its remote session and forgets the state", async ()
   await tick();
   assert.equal(clients[0]!.ended, 1);
   assert.equal(loadState("opencode", S1, { home }), null);
+});
+
+test("resume keeps the permissions opt-out (and defaults to off without the flag)", async () => {
+  const a = await boot();
+  await a.cmd(S1, "--no-permissions");
+  assert.deepEqual(loadState("opencode", S1, { home: a.home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1", permissions: false });
+  for (const [flag, want] of [[false, false], [undefined, false], [true, true]] as const) {
+    const s = setup();
+    saveState("opencode", S1, { remote_session_id: "rs-keep", reclaim_token: "t", ...(flag === undefined ? {} : { permissions: flag }) }, s.deps.stateOpts);
+    await setupPlugin(s.oc.ctx, s.deps as any);
+    await s.oc.runHook("prompt", hookInput(S1, "hi"));
+    assert.equal(s.clients[0]!.registered[0].permissions, want, String(flag));
+    s.oc.emit("permission.asked", asked("per_1"));
+    await tick();
+    assert.equal(s.clients[0]!.asked.length, want ? 1 : 0, String(flag));
+  }
+});
+
+test("a resume whose register never answers does not freeze the prompt or other sessions", async () => {
+  const s = setup();
+  saveState("opencode", S2, { remote_session_id: "rs-keep", reclaim_token: "t", permissions: true }, s.deps.stateOpts);
+  const orig = s.deps.createClient;
+  s.deps.createClient = (o: any) => {
+    const c: any = orig(o);
+    if (s.clients.length === 2) c.register = () => new Promise(() => {}); // the resume of S2
+    return c;
+  };
+  await setupPlugin(s.oc.ctx, s.deps as any);
+  await s.oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
+  const t0 = Date.now();
+  const e = await s.oc.runHook("prompt", hookInput(S2, "hello"));
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(e.prompt.text, "hello");
+  // an event of the resuming session does not stall the shared loop either
+  s.oc.emit("session.inbox.enqueued", enq(S2, "typed"));
+  s.oc.emit("session.text.ended", { sessionID: S1, assistantMessageID: "a", ordinal: 0, text: "still flowing" });
+  await tick(30);
+  assert.deepEqual(s.clients[0]!.transcript, [{ role: "assistant", text: "still flowing" }]);
+});
+
+test("a connect that never settles does not block the command, mirroring or the prompt hook", async () => {
+  const s = setup();
+  const orig = s.deps.createClient;
+  s.deps.createClient = (o: any) => { const c: any = orig(o); c.connect = (m: any, a: any, h: any) => { c.onMessage = m; c.onAnswer = a; c.handlers = h; return new Promise(() => {}); }; return c; };
+  await setupPlugin(s.oc.ctx, s.deps as any);
+  await s.oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "x" }, delivery: "queue" });
+  assert.ok(shown(s.oc).some((x) => x.includes("remote control is on")));
+  s.oc.emit("session.text.ended", { sessionID: S1, assistantMessageID: "a", ordinal: 0, text: "mirrored" });
+  await tick();
+  assert.deepEqual(s.clients[0]!.transcript, [{ role: "assistant", text: "mirrored" }]);
 });

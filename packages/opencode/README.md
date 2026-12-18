@@ -44,7 +44,9 @@ The remote session ID and reclaim token are saved per opencode session under `~/
 opencode --session <session id>      # or: opencode --continue   (--standalone for a private server)
 ```
 
-The same remote session ID is reclaimed on the first prompt of that session after the server started (no command needed); until then the Cockpit shows it offline. If the ID was released meanwhile (offline for more than 120 s and taken by someone else) the session gets a new ID and you are told. If remote control stops for good you are told; run `/remote-session-control` again.
+The same remote session ID is reclaimed (without blocking that prompt) on the first prompt of that session after the server started (no command needed); until then the Cockpit shows it offline. If the ID was released meanwhile (offline for more than 120 s and taken by someone else) the session gets a new ID and you are told. If remote control stops for good you are told; run `/remote-session-control` again.
+
+Whether Cockpit approval was on is saved with the ID, so a resume never turns it back on after `--no-permissions` (state files without the flag resume with it off).
 
 ## Permissions
 

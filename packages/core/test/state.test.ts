@@ -67,3 +67,16 @@ test("clearState removes the file, tolerates a missing one", () => {
   assert.equal(loadState("pi", "c1", { home: h }), null);
   clearState("pi", "c1", { home: h });
 });
+
+test("the permissions flag round-trips; absent or non-boolean stays absent", () => {
+  const h = home();
+  saveState("pi", "a", { remote_session_id: "rs-a", reclaim_token: "t", permissions: false }, { home: h });
+  assert.equal(loadState("pi", "a", { home: h })?.permissions, false);
+  saveState("pi", "b", { remote_session_id: "rs-a", reclaim_token: "t", permissions: true }, { home: h });
+  assert.equal(loadState("pi", "b", { home: h })?.permissions, true);
+  saveState("pi", "c", { remote_session_id: "rs-a", reclaim_token: "t" }, { home: h });
+  assert.deepEqual(loadState("pi", "c", { home: h }), { remote_session_id: "rs-a", reclaim_token: "t" });
+  const dir = join(h, ".sessionweave", "remote", "pi");
+  writeFileSync(join(dir, "d.json"), JSON.stringify({ remote_session_id: "rs-a", reclaim_token: "t", permissions: "yes" }));
+  assert.equal("permissions" in loadState("pi", "d", { home: h })!, false);
+});
