@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -64,6 +64,12 @@ export function saveState(runtime: string, conversationId: string, state: Persis
   writeSecret(join(dir, fileName(conversationId)), JSON.stringify({
     remote_session_id: state.remote_session_id, reclaim_token: state.reclaim_token,
   }));
+}
+
+/** Forget a conversation's state (remote control was switched off on purpose). Missing file is fine. */
+export function clearState(runtime: string, conversationId: string, opts?: StateOptions): void {
+  const { dir } = runtimeDir(runtime, opts);
+  rmSync(join(dir, fileName(conversationId)), { force: true });
 }
 
 export function configPath(opts?: StateOptions): string { return join(remoteDir(opts), "config.json"); }

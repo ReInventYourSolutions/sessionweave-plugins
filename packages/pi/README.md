@@ -1,0 +1,50 @@
+# @sessionweave/pi
+
+pi extension for SessionWeave remote session control: follow a running pi conversation and drive it from the Cockpit, and exchange `@rs-…` messages with other remote sessions of the same account. Built on `@sessionweave/remote-core`.
+
+## Install
+
+Configure the broker once (the skill does this for you): `SW_URL` and `SW_ACCOUNT_TOKEN` in the environment, or `~/.sessionweave/remote/config.json` with `{"broker_url": "...", "account_token": "..."}` (mode 0600).
+
+```bash
+# from the plugins repo (public)
+pi install git:github.com/ReInventYourSolutions/sessionweave-plugins
+# from a local checkout of this repo (after `npm ci`)
+pi install /path/to/sessionweave-plugins
+# one-off try, nothing installed
+pi -e /path/to/sessionweave-plugins/packages/pi/src/extension.ts
+```
+
+Needs pi with Node >= 22.19. `/reload` picks the extension up in a running pi.
+
+## Use
+
+- `/remote-session-control [name] [--no-permissions]` registers this conversation (ID `rs-<name>`, or `rs-` plus 4 hex characters), connects, and prints the remote session ID. Then open the Cockpit.
+- `/remote-session-control off` ends the remote session and forgets its saved state.
+- Messages from the Cockpit or from a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`). While pi is busy they are queued as a follow-up; when idle they start a turn.
+- Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. The prompt does not go to the model; `[SessionWeave · sent to @rs-<id>]` is shown, or the broker error (not found, unreachable, rate limited).
+- The model can answer a peer with the `remote_send` tool (`to="@rs-<id>"`). The tool exists only while remote control is on.
+- Typed prompts, assistant text and tool summaries are mirrored to the Cockpit. Messages the extension injected are not mirrored again: the broker already records them.
+
+## Resume
+
+The remote session ID and its reclaim token are saved per pi session under `~/.sessionweave/remote/pi/<pi session id>.json`. Resume the conversation with:
+
+```bash
+pi --session <session id>      # full or partial id; `pi -c` continues the latest in the folder
+```
+
+When saved state exists, the extension reclaims the same remote session ID automatically on `session_start`, with no command needed. If the ID was released meanwhile (offline for more than 120 s and taken by someone else) the session gets a new ID and you are told. If remote control stops for good (the broker expired the session) you are told too; run `/remote-session-control` again.
+
+## Permissions policy
+
+pi has no approval prompts of its own. While remote control is on and the session was registered with permissions (the default; `--no-permissions` turns it off), calls to `bash`, `powershell`, `write` and `edit` ask first:
+
+- The request goes to the broker (Cockpit notification) and, when pi has a UI (TUI or RPC), an allow/deny dialog opens at the terminal. The first answer wins; if the Cockpit answers first the dialog is closed, if the terminal answers first it is posted to the broker as `source: "terminal"`.
+- If the broker says the Cockpit answered first (409 `permission_answered`), the Cockpit's answer applies, not the terminal's; if that answer does not arrive within 10 s the call is denied.
+- Without a UI (print mode) only the Cockpit answer applies; with no answer within 10 minutes the call is denied. If the broker cannot be reached, a call without UI is denied at once, and with a UI the terminal decides alone.
+- A deny blocks the tool call with a reason the model sees. Read-only tools (`read`, `grep`, `find`, `ls`) are never gated.
+
+## Develop
+
+`npm run lint && npm test` (unit tests use a fake pi API and a fake client; no network). The extension is loaded by pi as TypeScript source.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, statSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadState, saveState, loadConfig, saveConfig, ConfigError } from "../src/state.ts";
+import { clearState, loadState, saveState, loadConfig, saveConfig, ConfigError } from "../src/state.ts";
 
 const mode = (p: string) => statSync(p).mode & 0o777;
 const home = () => mkdtempSync(join(tmpdir(), "swp-"));
@@ -58,4 +58,12 @@ test("config errors never contain the token", () => {
   try { loadConfig({ home: h, env: {} }); assert.fail("should throw"); } catch (e) {
     assert.ok(!String((e as Error).message).includes("SECRETVALUE"));
   }
+});
+
+test("clearState removes the file, tolerates a missing one", () => {
+  const h = home();
+  saveState("pi", "c1", { remote_session_id: "rs-a", reclaim_token: "t" }, { home: h });
+  clearState("pi", "c1", { home: h });
+  assert.equal(loadState("pi", "c1", { home: h }), null);
+  clearState("pi", "c1", { home: h });
 });

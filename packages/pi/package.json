@@ -1,0 +1,26 @@
+{
+  "name": "@sessionweave/pi",
+  "version": "0.1.0",
+  "description": "pi extension: follow and drive a pi conversation from the SessionWeave Cockpit",
+  "license": "Apache-2.0",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "engines": { "node": ">=22.19" },
+  "files": ["src", "README.md"],
+  "pi": { "extensions": ["./src/extension.ts"] },
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@sessionweave/remote-core": "0.1.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

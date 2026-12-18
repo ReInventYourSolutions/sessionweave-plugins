@@ -9,7 +9,9 @@ remote session control: follow and drive the conversation from the Cockpit, and 
 
 - `packages/core` (`@sessionweave/remote-core`): the shared TypeScript client every runtime plugin uses (REST, events WebSocket, transcript batching, injected-text wrappers, state files). Node >= 22 (tests use `--experimental-strip-types`, so 22.6+). Run `npm ci && npm run lint && npm test`. `npm run build` emits `dist/` (`npm ci` runs it too).
 
-Plugins for pi, opencode and Claude Code are added next to it.
+- `packages/pi` (`@sessionweave/pi`): the pi extension. See its README for install, resume and the permissions policy. The repo root also carries the `pi` manifest, so `pi install git:github.com/ReInventYourSolutions/sessionweave-plugins` works.
+
+Plugins for opencode and Claude Code are added next to them.
 
 ## Core API
 
