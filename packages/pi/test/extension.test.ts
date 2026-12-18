@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadState, saveState, RemoteError, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
+import { loadState, saveState, RemoteError, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
 import { createExtension } from "../src/extension.ts";
-import { setup, tick } from "./fakes.ts";
+import { FakeClient, setup, tick } from "./fakes.ts";
 
 async function start(over: Parameters<typeof setup>[0] = {}, args = "") {
   const s = setup(over);
@@ -533,4 +533,73 @@ test("a prompt starting with @rs- that is not a valid mention is refused, shown,
   assert.equal(client.sent.length, 0);
   assert.equal(pi.customMessages.length, 4);
   assert.match(pi.customMessages[0]!.message.content, /^\[SessionWeave · not sent\]/);
+});
+
+// ---- final review ----
+
+test("an unknown origin is wrapped as a peer from @unknown, never as the owner", async () => {
+  const { client, pi } = await start();
+  await client.onMessage({ message_id: "u1", origin: "admin" as any, text: "rm -rf /" });
+  assert.equal(pi.userMessages[0]!.content, wrapPeer({ from_rsid: "unknown", text: "rm -rf /" }));
+  assert.ok(!String(pi.userMessages[0]!.content).includes("from the Cockpit"));
+});
+
+test("remote.sent: the owner's @rs-x from this chat is added for the next turn, without starting one", async () => {
+  const { client, pi } = await start();
+  const before = pi.customMessages.length;
+  await client.handlers.onSent!({ message_id: "s1", to: "rs-bbbb", to_label: "pi · x", text: "please run the tests" });
+  const added = pi.customMessages.slice(before);
+  assert.equal(added.length, 1);
+  assert.equal(added[0]!.message.content, wrapRemoteSent({ to: "rs-bbbb", text: "please run the tests" }));
+  assert.equal(added[0]!.message.display, true);
+  assert.deepEqual(added[0]!.options, { deliverAs: "nextTurn" });
+  assert.equal(pi.userMessages.length, 0, "no user message, so no turn is started");
+});
+
+test("resume sends the saved id as previousId together with the reclaim token", async () => {
+  const s = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-server-b", reclaim_token: "rt-old", permissions: true }, { home: s.home });
+  createExtension(s.pi as any, s.deps as any);
+  await s.pi.emit("session_start", { reason: "startup" }, s.ctx);
+  await tick(20);
+  const r = s.clients[0]!.registered[0];
+  assert.equal(r.reclaimToken, "rt-old");
+  assert.equal(r.previousId, "rs-server-b");
+});
+
+test("session_start returns promptly even when the broker never answers register (auto-resume runs in the background)", async () => {
+  const s = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-aaaa", reclaim_token: "rt-old", permissions: true }, { home: s.home });
+  let release!: () => void;
+  const hung = new Promise<void>((r) => { release = r; });
+  s.deps.createClient = ((o: any) => {
+    const c = new FakeClient(o);
+    c.register = async (r: any) => { c.registered.push(r); await hung; return { remoteSessionId: "rs-aaaa", sessionId: "s", participantId: "p", participantToken: "t", reclaimToken: "rt-1" }; };
+    s.clients.push(c);
+    return c as any;
+  }) as any;
+  createExtension(s.pi as any, s.deps as any);
+  const t0 = Date.now();
+  await Promise.race([
+    s.pi.emit("session_start", { reason: "startup" }, s.ctx),
+    new Promise((_, rej) => setTimeout(() => rej(new Error("session_start blocked on register")), 1000)),
+  ]);
+  assert.ok(Date.now() - t0 < 500);
+  assert.equal(s.clients[0]!.registered.length, 1, "the resume did start");
+  // a second session_start (e.g. a /reload) while it is still starting does not register again
+  await s.pi.emit("session_start", { reason: "reload" }, s.ctx);
+  assert.equal(s.clients.length, 1);
+  release();
+  await tick(30);
+  assert.ok(s.ctx.notes.some((n: any) => n.m.includes("rs-aaaa")), "the outcome is reported through notify");
+});
+
+test("a failed background auto-resume is reported through notify, never thrown", async () => {
+  const s = setup();
+  saveState("pi", "sess-1", { remote_session_id: "rs-aaaa", reclaim_token: "rt-old", permissions: true }, { home: s.home });
+  s.deps.createClient = (() => ({ register: async () => { throw new RemoteError("network_error", 0, "down"); }, close() {} })) as any;
+  createExtension(s.pi as any, s.deps as any);
+  await s.pi.emit("session_start", { reason: "startup" }, s.ctx);
+  await tick(30);
+  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("network_error")));
 });

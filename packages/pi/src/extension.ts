@@ -4,8 +4,8 @@ import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   RemoteClient, RemoteError, brokerSummary, clearState, loadConfig, loadState, parseMention, saveState,
-  visible, wrapCockpit, wrapPeer, wrapSent,
-  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type StateOptions,
+  visible, wrapInbound, wrapRemoteSent, wrapSent,
+  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 import { Type } from "typebox";
 
@@ -120,9 +120,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
 
   // ---- inbound ----
   async function onMessage(msg: InboundMessage): Promise<void> {
-    const text = msg.origin === "peer"
-      ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text })
-      : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
+    const text = wrapInbound(msg);
     injected.add(text);
     if (injected.size > 200) injected.delete(injected.values().next().value as string);
     // Always followUp: pi ignores deliverAs while idle, and when a run starts in the idle window a
@@ -137,6 +135,16 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     injected.delete(text);
     notify(null, `SessionWeave: a ${msg.origin} message could not be delivered to pi (${errText(lastErr)}). It is in the Cockpit transcript; ask for it to be resent.`, "error");
     throw lastErr;
+  }
+
+  /** The owner wrote `@rs-x ...` in this conversation's Cockpit chat: record it for the model, without starting a turn. */
+  function onSent(sent: SentNotice): void {
+    try {
+      pi.sendMessage(
+        { customType: CUSTOM_TYPE, content: wrapRemoteSent(sent), display: true, details: undefined },
+        { deliverAs: "nextTurn" },
+      );
+    } catch { /* shutting down */ }
   }
 
   function onAnswer(a: PermissionAnswer): void {
@@ -165,18 +173,19 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       const reg = await c.register({
         name: o.name, runtime: RUNTIME, agentLabel: `pi · ${basename(ctx.cwd) || ctx.cwd}`, machine: deps.hostname(),
         inbound: true, permissions: o.permissions, reclaimToken: o.saved?.reclaim_token,
+        previousId: o.saved?.remote_session_id,
       });
       client = c;
       permissionsOn = o.permissions;
       active = true;
       const outcome = await c.connect(onMessage, onAnswer, {
-        onExpired,
+        onExpired, onSent,
         onError: (e) => notify(null, `SessionWeave remote control: ${errText(e)}`, "warning"),
       });
       if (outcome === "expired") { onExpired("could not connect"); return; }
       registerSendTool();
       let msg = `SessionWeave remote control is on: this session is @${reg.remoteSessionId}` +
-        (o.permissions ? " (bash/write/edit ask for approval here and in the Cockpit)." : ".");
+        (o.permissions ? " (every tool except the read-only ones asks for approval here and in the Cockpit)." : ".");
       if (o.saved && o.saved.remote_session_id !== reg.remoteSessionId) {
         msg += ` The earlier ID @${o.saved.remote_session_id} was no longer free, so this session got a new one.`;
       }
@@ -255,7 +264,11 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     const saved = loadState(RUNTIME, ctx.sessionManager.getSessionId(), deps.stateOpts);
     if (!saved) return;
     starting = true;
-    try { await activate(ctx, { permissions: saved.permissions === true, saved, auto: true }); } finally { starting = false; }
+    // pi awaits every session_start handler before it shows the UI: never wait for the broker here (register can take
+    // 15 s against a hung one, connect up to the 120 s grace). The outcome is reported through notify.
+    void activate(ctx, { permissions: saved.permissions === true, saved, auto: true })
+      .catch((e) => notify(ctx, `SessionWeave remote control could not resume: ${errText(e)}`, "error"))
+      .finally(() => { starting = false; });
   });
 
   pi.on("session_shutdown", async () => {

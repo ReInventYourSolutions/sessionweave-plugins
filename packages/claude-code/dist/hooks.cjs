@@ -93,7 +93,9 @@ function ipcCall(path, req, timeoutMs) {
       if (nl < 0) return;
       try {
         const v = JSON.parse(buf.slice(0, nl));
-        finish(v?.action === "block" && typeof v.reason === "string" ? { action: "block", reason: v.reason } : { action: "pass" });
+        finish(
+          v?.action === "block" && typeof v.reason === "string" ? { action: "block", reason: v.reason } : typeof v?.notice === "string" ? { action: "pass", notice: v.notice } : { action: "pass" }
+        );
       } catch {
         finish(null);
       }
@@ -159,8 +161,13 @@ async function handleHook(p, deps) {
       }
       case "UserPromptSubmit": {
         if (typeof p.prompt !== "string") return null;
-        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, /^\s*@rs-/i.test(p.prompt) ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
-        return r?.action === "block" ? { decision: "block", reason: r.reason } : null;
+        const typedMention = /^\s*@rs-/i.test(p.prompt);
+        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, typedMention ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
+        if (r?.action === "block") return { decision: "block", reason: r.reason };
+        if (r === null && typedMention) {
+          return { decision: "block", reason: "[SessionWeave \xB7 not sent?] SessionWeave remote control did not answer, so whether this @rs- message was sent is unknown. It was not passed to the model. Check the Cockpit before sending it again." };
+        }
+        return r?.action === "pass" && r.notice ? { systemMessage: r.notice } : null;
       }
       case "PostToolUse":
         await deps.call({

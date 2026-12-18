@@ -24,6 +24,12 @@ export interface RegisterOptions {
   inbound: boolean;
   permissions: boolean;
   reclaimToken?: string;
+  /**
+   * The ID this conversation had before (from the saved state). Sent as `name` together with the reclaim
+   * token: a broker that lost the token (restart, over an hour) grants the ID by name if it is still free.
+   * An explicit `name` wins.
+   */
+  previousId?: string;
 }
 export interface Registration {
   remoteSessionId: string;
@@ -39,6 +45,8 @@ export interface InboundMessage {
   from_label?: string;
   text: string;
 }
+/** `remote.sent`: the owner wrote `@rs-x ...` in this conversation's chat in the Cockpit; informational. */
+export interface SentNotice { message_id: string; to: string; to_label?: string; text: string }
 export interface PermissionAnswer { request_id: string; decision: "allow" | "deny" }
 export interface PermissionRequest { request_id: string; tool: string; summary: string }
 export type ConnectionState = "online" | "reconnecting";
@@ -48,6 +56,8 @@ export interface ConnectHandlers {
   onExpired?: (reason: ExpiredReason) => void;
   /** An onMessage / onPermissionAnswer handler threw; the event is still acknowledged. */
   onError?: (err: unknown) => void;
+  /** The owner sent a message to another remote session from this conversation's Cockpit chat (informational). */
+  onSent?: (sent: SentNotice) => void | Promise<void>;
 }
 export type ConnectOutcome = "connected" | "expired" | "closed" | "superseded";
 export type ExpiredReason = "grace_expired" | "not_found" | "refused" | "removed";
@@ -74,6 +84,7 @@ const RSID_RE = /^rs-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 // The broker only closes with 4410 after accept; the others are kept defensively.
 const FATAL_CLOSE = new Map<number, ExpiredReason>([[4401, "refused"], [4403, "refused"], [4404, "not_found"], [4410, "removed"]]);
 const SEEN_MAX = 1000;
+const FIELD_MAX_CHARS = 80; // the broker refuses longer agent_label / machine values
 const REFUSALS_BEFORE_EXPIRY = 3;
 
 export class RemoteClient {
@@ -114,8 +125,10 @@ export class RemoteClient {
   get registration(): Registration | null { return this.reg ? { ...this.reg } : null; }
 
   async register(opts: RegisterOptions): Promise<Registration> {
+    const cut = (s: string) => { const c = [...s]; return c.length > FIELD_MAX_CHARS ? c.slice(0, FIELD_MAX_CHARS).join("") : s; };
     const body: Record<string, unknown> = {
-      name: opts.name, runtime: opts.runtime, agent_label: opts.agentLabel, machine: opts.machine,
+      name: opts.name ?? (opts.reclaimToken ? opts.previousId : undefined),
+      runtime: opts.runtime, agent_label: cut(opts.agentLabel), machine: cut(opts.machine),
       inbound: opts.inbound, permissions: opts.permissions, reclaim_token: opts.reclaimToken,
     };
     for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
@@ -319,6 +332,15 @@ export class RemoteClient {
           if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.values().next().value as string);
           await onMessage(p as InboundMessage);
         }
+      } else if (frame.name === "remote.sent" && typeof p.message_id === "string" && typeof p.to === "string") {
+        if (!this.seen.has(`sent:${p.message_id}`)) {
+          this.seen.add(`sent:${p.message_id}`);
+          if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.values().next().value as string);
+          await handlers.onSent?.({
+            message_id: p.message_id, to: p.to, text: typeof p.text === "string" ? p.text : "",
+            ...(typeof p.to_label === "string" ? { to_label: p.to_label } : {}),
+          });
+        }
       } else if (frame.name === "remote.permission_answer") {
         await onAnswer({ request_id: p.request_id, decision: p.decision });
       } else if (frame.name === "remote.renamed" && typeof p.remote_session_id === "string" && this.reg) {
@@ -352,7 +374,10 @@ export class RemoteClient {
         ? `the broker did not answer within ${this.requestTimeoutMs} ms`
         : `cannot reach the broker: ${(e as Error).message}`);
     }
-    const text = await res.text();
+    let text: string;
+    try { text = await res.text(); } catch (e) {
+      throw new RemoteError("network_error", 0, `the broker's answer could not be read: ${(e as Error).message}`);
+    }
     let json: any;
     try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
     if (!res.ok) {

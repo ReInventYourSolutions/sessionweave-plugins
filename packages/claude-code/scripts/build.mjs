@@ -17,6 +17,7 @@ await build({
   alias: { "@sessionweave/remote-core": join(root, "../core/src/index.ts") },
   // ws loads these natively when present; its JS fallbacks are used otherwise.
   external: ["bufferutil", "utf-8-validate"],
-  legalComments: "none",
+  // keep the notices of the bundled MIT/ISC code (MCP SDK, ws, zod) at the end of each bundle
+  legalComments: "eof",
   logLevel: "info",
 });

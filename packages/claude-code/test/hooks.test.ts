@@ -38,9 +38,25 @@ test("UserPromptSubmit: a pass reply prints nothing, a block reply blocks the pr
     { decision: "block", reason: "[SessionWeave · sent to @rs-x]" });
 });
 
-test("UserPromptSubmit with no reachable server passes the prompt through", async () => {
+test("UserPromptSubmit with no reachable server passes an ordinary prompt through", async () => {
   const { deps } = mk(null);
-  assert.equal(await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "@rs-x hi" }, deps), null);
+  assert.equal(await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "hello there" }, deps), null);
+});
+
+test("a typed @rs- prompt is never passed to the model when the server does not answer (fail closed, state unknown)", async () => {
+  const { deps } = mk(null);
+  for (const prompt of ["@rs-x hi", "  @RS-x hi", "@rs- malformed"]) {
+    const out: any = await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt }, deps);
+    assert.equal(out.decision, "block", prompt);
+    assert.match(out.reason, /not sent|state is unknown|may or may not/i);
+    assert.match(out.reason, /@rs-/);
+  }
+});
+
+test("a notice from the server (remote control stopped) is shown to the user once, not to the model", async () => {
+  const { deps } = mk({ action: "pass", notice: "SessionWeave remote control stopped (grace_expired)." });
+  const out: any = await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "hello" }, deps);
+  assert.deepEqual(out, { systemMessage: "SessionWeave remote control stopped (grace_expired)." });
 });
 
 test("PostToolUse mirrors a one-line tool summary", async () => {

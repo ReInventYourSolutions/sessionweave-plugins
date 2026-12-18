@@ -8,7 +8,7 @@ Configure the broker once (the skill does this for you): `SW_URL` and `SW_ACCOUN
 
 ```bash
 # from the plugins repo (public)
-pi install git:github.com/ReInventYourSolutions/sessionweave-plugins
+pi install git:github.com/ReInventYourSolutions/sessionweave-plugins   # the built core is committed: no build step
 # from a local checkout of this repo (after `npm ci`)
 pi install /path/to/sessionweave-plugins
 # one-off try, nothing installed
@@ -21,12 +21,15 @@ Needs pi with Node >= 22.19. `/reload` picks the extension up in a running pi.
 
 - `/remote-session-control [name] [--no-permissions]` registers this conversation (ID `rs-<name>`, or `rs-` plus 4 hex characters), connects, and prints the remote session ID. Then open the Cockpit.
 - `/remote-session-control off` ends the remote session and forgets its saved state.
-- Messages from the Cockpit or from a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`).  When the owner wrote it in another remote session's chat (`@rs-x text`), the header reads `[SessionWeave · from the Cockpit, written in @rs-x's chat (label) — to answer, use the remote_send tool with to="@rs-x".]`; it keeps Cockpit authority.While pi is busy they are queued as a follow-up; when idle they start a turn.
+- Messages from the Cockpit or from a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`). When the owner wrote it in another remote session's chat (`@rs-x text`), the header reads `[SessionWeave · from the Cockpit, written in @rs-x's chat (label) — to answer, use the remote_send tool with to="@rs-x".]`; it keeps Cockpit authority. While pi is busy they are queued as a follow-up; when idle they start a turn.
 - Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. The prompt does not go to the model; `[SessionWeave · sent to @rs-<id>]` is shown, or the broker error (not found, unreachable, rate limited).
-- The model can answer a peer with the `remote_send` tool (`to="@rs-<id>"`). The tool exists only while remote control is on.
+- The model can answer a peer with the `remote_send` tool (`to="@rs-<id>"`). Without remote control it answers "Not sent: SessionWeave remote control is not on in this session."
+- When the owner writes `@rs-x text` in this conversation's Cockpit chat, the broker delivers it to `@rs-x` and tells this extension; you see `[SessionWeave · the owner sent this to @rs-x from this chat — its reply will arrive as a message from @rs-x.]` plus the text, added for the next turn (no turn is started). It is a record, not a request.
 - Typed prompts, assistant text and tool summaries are mirrored to the Cockpit. Messages the extension injected are not mirrored again: the broker already records them.
 
 ## Resume
+
+The saved ID is sent as the name together with the reclaim token, so it comes back even after a broker restart (if nobody took it meanwhile). `session_start` never waits for the broker: the resume runs in the background and its outcome is shown as a notification.
 
 The remote session ID and its reclaim token are saved per pi session under `~/.sessionweave/remote/pi/<pi session id>.json`. Resume the conversation with:
 

@@ -66,8 +66,14 @@ export async function handleHook(p: any, deps: HookDeps): Promise<object | null>
       case "UserPromptSubmit": {
         if (typeof p.prompt !== "string") return null;
         // Only a real send may take long; every other prompt must not wait on a stuck server.
-        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, /^\s*@rs-/i.test(p.prompt) ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
-        return r?.action === "block" ? { decision: "block", reason: r.reason } : null;
+        const typedMention = /^\s*@rs-/i.test(p.prompt);
+        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, typedMention ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
+        if (r?.action === "block") return { decision: "block", reason: r.reason };
+        // Fail closed for a typed @rs- line: with no answer from the server (down, or slow) the line may or may not have been sent.
+        if (r === null && typedMention) {
+          return { decision: "block", reason: "[SessionWeave · not sent?] SessionWeave remote control did not answer, so whether this @rs- message was sent is unknown. It was not passed to the model. Check the Cockpit before sending it again." };
+        }
+        return r?.action === "pass" && r.notice ? { systemMessage: r.notice } : null;
       }
       case "PostToolUse":
         await deps.call({

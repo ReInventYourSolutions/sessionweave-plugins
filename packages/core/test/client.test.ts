@@ -294,3 +294,43 @@ test("a hung broker raises network_error after requestTimeoutMs instead of hangi
     assert.ok(Date.now() - t0 < 2000);
   } finally { b.hang = false; }
 });
+
+test("register: the previous id goes along as name with the reclaim token (a broker that lost the token grants it by name)", async () => {
+  const c = mk();
+  await c.register({ ...reg, reclaimToken: "reclaim-1", previousId: "rs-server-b" });
+  assert.equal(b.callsTo("POST", "/v1/remote-sessions")[0]!.body.name, "rs-server-b");
+  // an explicit name wins over the previous id
+  const d = mk();
+  await d.register({ ...reg, name: "other", reclaimToken: "reclaim-1", previousId: "rs-server-b" });
+  assert.equal(b.callsTo("POST", "/v1/remote-sessions")[1]!.body.name, "other");
+  // without a reclaim token the previous id is not used
+  const e = mk();
+  await e.register({ ...reg, previousId: "rs-server-b" });
+  assert.equal("name" in b.callsTo("POST", "/v1/remote-sessions")[2]!.body, false);
+});
+
+test("register: a long working-directory label and machine name are cut to the broker's 80 characters", async () => {
+  const c = mk();
+  await c.register({ ...reg, agentLabel: "pi · " + "d".repeat(200), machine: "m".repeat(200) });
+  const body = b.callsTo("POST", "/v1/remote-sessions")[0]!.body;
+  assert.equal([...body.agent_label].length, 80);
+  assert.ok(body.agent_label.startsWith("pi · ddd"));
+  assert.equal([...body.machine].length, 80);
+  const d = mk();
+  await d.register({ ...reg, agentLabel: "é".repeat(100) });
+  assert.equal([...b.callsTo("POST", "/v1/remote-sessions")[1]!.body.agent_label].length, 80);
+});
+
+test("remote.sent events reach onSent, are acked and deduplicated; a throwing handler is reported", async () => {
+  const c = mk();
+  await c.register(reg);
+  const sent: unknown[] = []; const errors: unknown[] = [];
+  await c.connect(() => {}, () => {}, { onSent: (s) => { sent.push(s); if (s.message_id === "s2") throw new Error("boom"); }, onError: (e) => errors.push(e) });
+  b.push("remote.sent", { message_id: "s1", to: "rs-b", to_label: "L", text: "hi" });
+  b.push("remote.sent", { message_id: "s1", to: "rs-b", to_label: "L", text: "hi" });
+  b.push("remote.sent", { message_id: "s2", to: "rs-b", text: "again" });
+  await wait(() => sent.length === 2 && b.acks.length >= 3);
+  assert.deepEqual(sent[0], { message_id: "s1", to: "rs-b", to_label: "L", text: "hi" });
+  assert.equal(errors.length, 1);
+  c.close();
+});

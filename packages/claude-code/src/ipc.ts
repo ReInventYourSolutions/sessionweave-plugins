@@ -12,13 +12,17 @@ export type HookRequest =
     /** Stop: the turn is over, so no permission dialog of it is still open. */
     turn_end?: boolean;
   };
-export type HookReply = { action: "pass" } | { action: "block"; reason: string };
+/** `notice`: something the user should see once at their next prompt (shown by the hook as a system message). */
+export type HookReply = { action: "pass"; notice?: string } | { action: "block"; reason: string };
 
 const MAX_BYTES = 2_000_000;
 
+export interface IpcServer { close(): Promise<void>; server: Server }
+
 export async function startIpcServer(
   path: string, handler: (req: HookRequest) => Promise<HookReply>,
-): Promise<{ close(): Promise<void>; server: Server }> {
+  opts: { /** Create the socket's directory (0700); called before listening and again after an ENOENT. */ ensureDir?: () => void } = {},
+): Promise<IpcServer> {
   const mk = () => createServer((sock) => {
     let buf = "";
     sock.setEncoding("utf8");
@@ -42,9 +46,20 @@ export async function startIpcServer(
     server.listen(path, () => { server.off("error", reject); resolve(); });
   });
   let server = mk();
+  opts.ensureDir?.();
   try { await listen(server); }
   catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE") throw e;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== "EADDRINUSE" && opts.ensureDir) {
+      // ENOENT (or EACCES, as some sandboxes report it): the directory vanished between creating it and listening, or
+      // was never created. Create it again and try once more.
+      opts.ensureDir();
+      server = mk();
+      await listen(server);
+      chmodSync(path, 0o600);
+      return { server, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); rmSync(path, { force: true }); }) };
+    }
+    if (code !== "EADDRINUSE") throw e;
     // A leftover file from a crashed process, or a live peer: only a dead one may be replaced.
     if (await ipcCall(path, { op: "mirror", session_id: "", entries: [] }, 500) !== null) throw e;
     rmSync(path, { force: true });
@@ -56,6 +71,25 @@ export async function startIpcServer(
     server,
     close: () => new Promise<void>((resolve) => { server.close(() => resolve()); rmSync(path, { force: true }); }),
   };
+}
+
+/**
+ * `startIpcServer`, retried: a first run (or a deleted directory) must not leave the hooks without a server for the
+ * whole life of the process. Resolves with null after the attempts are used up (logged), never rejects.
+ */
+export async function startIpcServerWithRetry(
+  path: string, handler: (req: HookRequest) => Promise<HookReply>,
+  opts: { attempts?: number; delayMs?: number; ensureDir?: () => void; log?: (m: string) => void } = {},
+): Promise<IpcServer | null> {
+  const attempts = opts.attempts ?? 10;
+  let last: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try { return await startIpcServer(path, handler, { ensureDir: opts.ensureDir }); }
+    catch (e) { last = e; }
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, opts.delayMs ?? 3000));
+  }
+  opts.log?.(`hook socket unavailable: ${(last as Error)?.message ?? String(last)}`);
+  return null;
 }
 
 /** One request, one reply. Null when nobody answers in time (no server, hung, bad reply). */
@@ -74,7 +108,10 @@ export function ipcCall(path: string, req: HookRequest, timeoutMs: number): Prom
       if (nl < 0) return;
       try {
         const v = JSON.parse(buf.slice(0, nl));
-        finish(v?.action === "block" && typeof v.reason === "string" ? { action: "block", reason: v.reason } : { action: "pass" });
+        finish(
+          v?.action === "block" && typeof v.reason === "string" ? { action: "block", reason: v.reason }
+            : typeof v?.notice === "string" ? { action: "pass", notice: v.notice } : { action: "pass" },
+        );
       } catch { finish(null); }
     });
     sock.on("error", () => finish(null));

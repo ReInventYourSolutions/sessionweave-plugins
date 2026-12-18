@@ -7,7 +7,7 @@ remote session control: follow and drive the conversation from the Cockpit, and 
 
 ## Packages
 
-- `packages/core` (`@sessionweave/remote-core`): the shared TypeScript client every runtime plugin uses (REST, events WebSocket, transcript batching, injected-text wrappers, state files). Node >= 22 (tests use `--experimental-strip-types`, so 22.6+). Run `npm ci && npm run lint && npm test`. `npm run build` emits `dist/` (`npm ci` runs it too).
+- `packages/core` (`@sessionweave/remote-core`): the shared TypeScript client every runtime plugin uses (REST, events WebSocket, transcript batching, injected-text wrappers, state files). Node >= 22 (tests use `--experimental-strip-types`, so 22.6+). Run `npm ci && npm run lint && npm test`. `npm run build` emits `dist/`. The built output of core (`packages/core/dist`, loaded by the pi and opencode plugins) and the Claude Code bundles are committed, because a `pi install git:` runs `npm install --omit=dev` (no TypeScript, no `prepare`); CI checks they match the sources and that a production install from a git checkout loads (`npm run check:git-install`). Rebuild with `npm run build` after changing core or the Claude Code sources, and commit the result.
 
 - `packages/pi` (`@sessionweave/pi`): the pi extension. See its README for install, resume and the permissions policy. The repo root also carries the `pi` manifest, so `pi install git:github.com/ReInventYourSolutions/sessionweave-plugins` works.
 
@@ -16,13 +16,13 @@ remote session control: follow and drive the conversation from the Cockpit, and 
 ## Core API
 
 - `new RemoteClient({brokerUrl, accountToken, persist?, reconnect?, transcriptIntervalMs?})`
-  - `register({name?, runtime, agentLabel, machine, inbound, permissions, reclaimToken?})` returns a `Registration`.
-  - `connect(onMessage, onPermissionAnswer, {onState?, onExpired?, onError?})` opens the events WebSocket and keeps it open: backoff from 500 ms doubling to 10 s, inside the broker's 120 s grace; duplicate suppression; acks.
+  - `register({name?, runtime, agentLabel, machine, inbound, permissions, reclaimToken?, previousId?})` returns a `Registration`. On a resume pass the saved ID as `previousId` together with `reclaimToken`: it is sent as `name`, so a broker that lost the token (restart, over an hour) grants the same ID by name if it is still free, else a new one. `agentLabel` and `machine` are cut to the broker's 80 characters.
+  - `connect(onMessage, onPermissionAnswer, {onState?, onExpired?, onError?, onSent?})` opens the events WebSocket and keeps it open: backoff from 500 ms doubling to 10 s, inside the broker's 120 s grace; duplicate suppression; acks.
   - `postTranscript(entries)` is batched, at most one POST per 500 ms.
   - `send(to, text)` is the peer send (`to` with or without `@`). Also `askPermission`, `answerPermission(id, decision, "terminal")`, `end()`, `close()`.
   - `RemoteError {code, status, message}`: every broker error is thrown with its code (`remote_session_not_found`, `remote_session_unreachable`, `rate_limited`, ...), never swallowed.
   - A `remote.renamed` event updates the client's current id and calls `persist`.
-- `wrapCockpit(text)`, `wrapPeer({from_rsid, from_label, text})`, `wrapSent(rsid)`: the exact injected text.
+- `wrapInbound(msg)` (use this for every `remote.message`): owner wording only for `origin === "cockpit"`; any other origin is a peer from `@unknown`. `wrapCockpit(text, from?)`, `wrapPeer({from_rsid, from_label, text})`, `wrapSent(rsid)`: the exact injected text. `wrapRemoteSent({to, text})`: the informational record for the `remote.sent` event (the owner wrote `@rs-x ...` in this conversation's Cockpit chat): `[SessionWeave · the owner sent this to @rs-x from this chat — its reply will arrive as a message from @rs-x.]` plus the escaped body; no action is requested. pi delivers it with `deliverAs: "nextTurn"` and opencode with a non-waking synthetic message (no turn is started); Claude Code has no such mode, so its channel message adds "This is only a record: no action is needed."
 - `parseMention(line)`: `@rs-<id> <text>` gives `{to: "rs-<id>", text}`, else null.
 - `loadState` / `saveState(runtime, conversationId, ...)`, `loadConfig` / `saveConfig`: files under `~/.sessionweave/remote/` (directories 0700, files 0600). `SW_URL` and `SW_ACCOUNT_TOKEN` override `config.json` (`{broker_url, account_token}`).
 

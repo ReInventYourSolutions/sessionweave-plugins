@@ -21,7 +21,8 @@ export function claudeDir(opts?: PathOpts): string {
   return join(opts?.home ?? homedir(), ".sessionweave", "remote", "claude");
 }
 
-function ensureDir(opts?: PathOpts): string {
+/** Creates `~/.sessionweave/remote/claude` (0700, every level) when missing; returns it. */
+export function ensureDir(opts?: PathOpts): string {
   const home = opts?.home ?? homedir();
   for (const d of [join(home, ".sessionweave"), join(home, ".sessionweave", "remote"), claudeDir(opts)]) {
     if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });

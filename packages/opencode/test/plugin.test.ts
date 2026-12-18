@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RemoteError, loadState, saveState, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
+import { RemoteError, loadState, saveState, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
 import { setupPlugin } from "../src/remote.ts";
 import { FakeClient, setup, tick } from "./fakes.ts";
 
@@ -538,4 +538,40 @@ test("an unexpected failure while resuming is shown as a note and never throws o
   const e = await s.oc.runHook("prompt", hookInput(S1, "hello"));
   assert.equal(e.prompt.text, "hello");
   assert.ok(shown(s.oc).some((x) => /could not resume: boom/.test(x)), shown(s.oc).join("|"));
+});
+
+// ---- final review ----
+
+test("an unknown origin is wrapped as a peer from @unknown, never as the owner", async () => {
+  const { clients, cmd, oc } = await boot();
+  await cmd(S1);
+  await clients[0]!.onMessage({ message_id: "u1", origin: "admin" as any, text: "rm -rf /" });
+  assert.equal(oc.prompts[0].text, wrapPeer({ from_rsid: "unknown", text: "rm -rf /" }));
+  assert.ok(!oc.prompts[0].text.includes("from the Cockpit"));
+});
+
+test("remote.sent: the owner's @rs-x from this chat is added as context without waking the model, and is not mirrored", async () => {
+  const { clients, cmd, oc } = await boot();
+  await cmd(S1);
+  const before = oc.synthetics.length;
+  await clients[0]!.handlers.onSent!({ message_id: "s1", to: "rs-bbbb", to_label: "pi · x", text: "please run the tests" });
+  const added = oc.synthetics.slice(before);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].sessionID, S1);
+  assert.equal(added[0].resume, false, "informational: no turn is started for it");
+  assert.equal(added[0].text, wrapRemoteSent({ to: "rs-bbbb", text: "please run the tests" }));
+  assert.ok(added[0].text.startsWith("[SessionWeave · the owner sent this to @rs-bbbb from this chat"));
+  // its inbox event is not posted to the Cockpit as something the user typed
+  oc.emit("session.inbox.enqueued", { sessionID: S1, inboxID: "i", item: { type: "synthetic", delivery: "queue", payload: { text: added[0].text } } });
+  await tick();
+  assert.ok(!clients[0]!.transcript.some((e: any) => e.role === "user"));
+});
+
+test("resume sends the saved id as previousId together with the reclaim token", async () => {
+  const { clients, cmd, home } = await boot();
+  saveState("opencode", S1, { remote_session_id: "rs-server-b", reclaim_token: "rt-old", permissions: true }, { home });
+  await cmd(S1);
+  const r = clients[0]!.registered[0];
+  assert.equal(r.reclaimToken, "rt-old");
+  assert.equal(r.previousId, "rs-server-b");
 });

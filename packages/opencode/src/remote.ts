@@ -3,8 +3,8 @@ import { basename } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import {
   RemoteClient, RemoteError, brokerSummary, clearState, loadConfig, loadState, parseMention, saveState, visible,
-  wrapCockpit, wrapPeer, wrapSent,
-  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type StateOptions,
+  wrapInbound, wrapRemoteSent, wrapSent,
+  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 
 type Ctx = Plugin.Context;
@@ -130,9 +130,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
 
   // ---- inbound ----
   async function onMessage(s: Sess, msg: InboundMessage): Promise<void> {
-    const text = msg.origin === "peer"
-      ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text })
-      : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
+    const text = wrapInbound(msg);
     remember(s.skip, text);
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -145,6 +143,11 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     s.skip.delete(text);
     show(s.id, `[SessionWeave · a ${msg.origin} message could not be delivered to this session (${errText(lastErr)}). It is in the Cockpit transcript; ask for it to be resent.]`);
     throw lastErr;
+  }
+
+  /** The owner wrote `@rs-x ...` in this conversation's Cockpit chat: record it for the model, without waking it. */
+  function onSent(s: Sess, sent: SentNotice): void {
+    show(s.id, wrapRemoteSent(sent), false);
   }
 
   function onExpired(s: Sess, reason: string): void {
@@ -169,6 +172,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       const reg = await c.register({
         name: o.name, runtime: RUNTIME, agentLabel: `opencode · ${basename(ctx.location.directory) || ctx.location.directory}`,
         machine: deps.hostname(), inbound: true, permissions: o.permissions, reclaimToken: o.saved?.reclaim_token,
+        previousId: o.saved?.remote_session_id,
       });
       if (cancelled.delete(sessionID)) {
         // The user typed `off` meanwhile: give the ID back at once, never connect.
@@ -183,7 +187,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       void c.connect(
         (m) => onMessage(s, m),
         (a) => onAnswer(s, a),
-        { onExpired: (r) => onExpired(s, r), onError: (e) => show(sessionID, `[SessionWeave · remote control: ${errText(e)}]`) },
+        { onExpired: (r) => onExpired(s, r), onSent: (x) => onSent(s, x), onError: (e) => show(sessionID, `[SessionWeave · remote control: ${errText(e)}]`) },
       ).then(
         (outcome) => { if (outcome === "expired") onExpired(s, "could not connect"); },
         (e) => onExpired(s, errText(e)),

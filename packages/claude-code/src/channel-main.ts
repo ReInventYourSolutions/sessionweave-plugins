@@ -2,8 +2,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { hostname } from "node:os";
 import { RemoteClient, loadConfig } from "@sessionweave/remote-core";
 import { createChannel } from "./channel.ts";
-import { startIpcServer } from "./ipc.ts";
-import { channelsActiveFor, cleanStale, findClaudePid, readCurrent, socketPath } from "./paths.ts";
+import { startIpcServerWithRetry } from "./ipc.ts";
+import { channelsActiveFor, cleanStale, ensureDir, findClaudePid, readCurrent, socketPath } from "./paths.ts";
 
 // stdout belongs to the MCP protocol; everything we say goes to stderr (never tokens).
 const log = (m: string) => process.stderr.write(`[sessionweave] ${m}\n`);
@@ -28,8 +28,15 @@ const ch = createChannel({
 
 async function main(): Promise<void> {
   cleanStale();
-  const ipc = await startIpcServer(socketPath(claudePid), ch.handleHook).catch((e) => { log(`hook socket unavailable: ${(e as Error).message}`); return null; });
-  const stop = () => { void ch.shutdown().finally(() => { void ipc?.close(); process.exit(0); }); };
+  // The directory may not exist on a first run (only the SessionStart hook created it, racing this start):
+  // create it here, and keep retrying in the background instead of staying without a hook socket for good.
+  let ipc: { close(): Promise<void> } | null = null;
+  let stopping = false;
+  void startIpcServerWithRetry(socketPath(claudePid), ch.handleHook, { ensureDir: () => { ensureDir(); }, log }).then((srv) => {
+    ipc = srv;
+    if (stopping) void srv?.close();
+  });
+  const stop = () => { stopping = true; void ch.shutdown().finally(() => { void ipc?.close(); process.exit(0); }); };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   process.stdin.on("end", stop);

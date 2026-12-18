@@ -111,6 +111,31 @@ export function wrapPeer(msg: PeerMessage): string {
   );
 }
 
+/**
+ * One entry point for an inbound `remote.message`: owner (Cockpit) wording ONLY for `origin === "cockpit"`.
+ * Any other origin (unknown, missing, a future one) is wrapped as a peer message; without a valid `from_rsid`
+ * the peer is `@unknown`. Never dropped, never given owner authority.
+ */
+export function wrapInbound(msg: { origin?: unknown; text: string; from_rsid?: unknown; from_label?: unknown }): string {
+  if (msg.origin === "cockpit") return wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
+  return wrapPeer({ from_rsid: String(msg.from_rsid ?? "unknown"), from_label: msg.from_label as string | undefined, text: msg.text });
+}
+
+/**
+ * Informational record for the SENDER's own conversation: the owner wrote `@rs-x ...` in this chat in the
+ * Cockpit and the broker delivered it to x (event `remote.sent`). Owner authority, but no action is requested:
+ * it only tells the agent what was sent and where the reply will come from.
+ */
+export function wrapRemoteSent(sent: { to: unknown; text: string }, opts: { noAction?: boolean } = {}): string {
+  const rsid = rsidField(sent.to);
+  // noAction: for runtimes that must deliver it as a turn-starting message; it then says so.
+  return (
+    `[SessionWeave · the owner sent this to @${rsid} from this chat — its reply will arrive as a message from @${rsid}.` +
+    `${opts.noAction ? " This is only a record: no action is needed." : ""}]\n` +
+    escapeBody(sent.text)
+  );
+}
+
 /** Note shown in the sender's own conversation after a peer send. */
 export function wrapSent(rsid: string): string {
   return `[SessionWeave · sent to @${rsidField(rsid)}]`;
