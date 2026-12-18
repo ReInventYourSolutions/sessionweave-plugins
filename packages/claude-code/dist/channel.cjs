@@ -22939,17 +22939,34 @@ function parseOwnerCommand(args) {
   if (first === "status") return { action: "status", permissions: true };
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
-var fold2 = (x) => x.replace(/\s+/g, " ").trim();
-function matchesRequest(p, name, input) {
-  if (p.tool !== name) return false;
-  if (!input || typeof input !== "object") return true;
-  const prev = fold2(p.preview);
-  for (const v of Object.values(input)) {
-    if (typeof v !== "string" || !v.trim()) continue;
-    const head = fold2(v).slice(0, 40);
-    if (head && !prev.includes(head.replace(/["\\]/g, "")) && !prev.includes(head)) return false;
+var compact = (x) => x.replace(/\\[nrt]/g, "").replace(/\s+/g, "");
+var ELISION = /⋯\s*\d+ code points elided\s*⋯/;
+function previewMatches(preview, input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
+  let full;
+  try {
+    full = compact(JSON.stringify(input));
+  } catch {
+    return false;
   }
-  return true;
+  const trailing = /…\s*$/.test(preview) && !ELISION.test(preview);
+  const pieces = preview.split(ELISION).map((x, i, arr) => compact(trailing && i === arr.length - 1 ? x.replace(/…\s*$/, "") : x));
+  if (pieces.length === 1) {
+    const only = pieces[0];
+    if (only.length < 2) return false;
+    return trailing ? full.startsWith(only) && only.length < full.length : full === only;
+  }
+  const first = pieces[0];
+  const last = pieces[pieces.length - 1];
+  if (!first || !last || !full.startsWith(first) || !full.endsWith(last)) return false;
+  let pos = first.length;
+  for (const mid of pieces.slice(1, -1)) {
+    const at = full.indexOf(mid, pos);
+    if (at < 0) return false;
+    pos = at + mid.length;
+  }
+  return pos <= full.length - last.length;
 }
 function createChannel(deps) {
   const server = new Server(
@@ -23026,7 +23043,7 @@ ${visible(params.input_preview)}` : "");
         return false;
       }
     );
-    pendingPerms.set(params.request_id, { tool: params.tool_name, preview: params.input_preview, ask });
+    pendingPerms.set(params.request_id, { tool: params.tool_name, preview: params.input_preview, ask, ran: false });
     if (pendingPerms.size > REMEMBER_MAX) pendingPerms.delete(pendingPerms.keys().next().value);
     await ask;
   });
@@ -23043,8 +23060,21 @@ ${visible(params.input_preview)}` : "");
       } else deps.log(`could not report the terminal answer for ${id}: ${errText(e)}`);
     }
   }
-  const settleAll = (s, decision) => {
-    for (const id of [...pendingPerms.keys()]) void terminalAnswer(s, id, decision);
+  const settleOpen = (s) => {
+    for (const [id, rec] of [...pendingPerms]) {
+      if (rec.ran) pendingPerms.delete(id);
+      else void terminalAnswer(s, id, "deny");
+    }
+  };
+  const toolFinished = (s, name, input) => {
+    const same = [...pendingPerms].filter(([, r]) => r.tool === name);
+    if (same.length === 0) return;
+    const exact = same.filter(([, r]) => previewMatches(r.preview, input));
+    if (exact.length === 1) {
+      void terminalAnswer(s, exact[0][0], "allow");
+      return;
+    }
+    for (const [, r] of exact.length > 1 ? exact : same) r.ran = true;
   };
   function deactivate(s) {
     s.active = false;
@@ -23266,23 +23296,16 @@ ${resumeCommand(cur.session_id)}
     const s = live();
     if (!s) return pass;
     if (req.op === "mirror") {
-      if (req.tool && typeof req.tool.name === "string") {
-        for (const [id, rec] of pendingPerms) {
-          if (matchesRequest(rec, req.tool.name, req.tool.input)) {
-            void terminalAnswer(s, id, "allow");
-            break;
-          }
-        }
-      }
-      if (req.turn_end) settleAll(s, "deny");
+      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input);
+      if (req.turn_end) settleOpen(s);
       post(s, req.entries);
       return pass;
     }
     if (req.op !== "prompt" || typeof req.prompt !== "string") return pass;
-    settleAll(s, "deny");
     const text = req.prompt;
     if (/^\s*<channel[\s>]/.test(text)) return pass;
     for (const p of pushed) if (text.includes(p)) return pass;
+    settleOpen(s);
     if (/^\s*\/(?:sessionweave:)?remote-session-control/.test(text)) return pass;
     if (!/^\s*@rs-/i.test(text)) {
       post(s, [{ role: "user", text }]);

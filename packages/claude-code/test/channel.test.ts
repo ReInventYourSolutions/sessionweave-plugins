@@ -418,8 +418,10 @@ const permFor = async (s: S, id = "abcde", tool = "Bash", preview = '{"command":
   await s.client.notification({ method: "notifications/claude/channel/permission_request", params: { request_id: id, tool_name: tool, description: "d", input_preview: preview } } as any);
   await tick();
 };
-const toolRan = (s: S, name = "Bash", input: unknown = { command: "rm -rf /tmp/x" }) =>
-  s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [{ role: "tool", text: "x" }], tool: { name, input } });
+const toolRan = (s: S, name = "Bash", input: unknown = { command: "rm -rf /tmp/x" }, failed = false) =>
+  s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [{ role: "tool", text: "x" }], tool: { name, input, ...(failed ? { failed: true } : {}) } });
+const stop = (s: S) => s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], turn_end: true });
+const previewOf = (input: unknown) => JSON.stringify(input);
 
 test("PostToolUse of the asked tool means the terminal allowed it: the broker is told, a later Cockpit answer is not applied", async () => {
   const s = await setup();
@@ -503,4 +505,116 @@ test("meta carries from_rsid only when it is a valid rs id and origin only cockp
   assert.equal(s.pushed[1]!.meta?.origin, undefined);
   assert.equal(s.pushed[2]!.meta?.from_rsid, "rs-ok1");
   for (const p of s.pushed) for (const [k, v] of Object.entries(p.meta ?? {})) { assert.match(k, /^[A-Za-z0-9_]+$/); assert.match(v, /^[A-Za-z0-9_-]+$/); }
+});
+
+// ---- R14: exact correlation only ----
+test("allow needs the exact serialization: quotes, backslashes and multi-line commands match", async () => {
+  const cmds = ['echo "hi there" && cat \\x', "line1\nline2 'q'\n\tindented", "x".repeat(50)];
+  for (const command of cmds) {
+    const s = await setup();
+    await on(s);
+    // Claude folds whitespace runs to one space in the preview
+    await permFor(s, "abcde", "Bash", previewOf({ command }).replace(/\\[nt]/g, " "));
+    await toolRan(s, "Bash", { command });
+    await tick();
+    assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "allow", source: "terminal" }], command);
+  }
+});
+
+test("a truncated preview (elision marker in the middle, or a trailing ellipsis) is still an exact match of head and tail", async () => {
+  const content = "A".repeat(4000) + "MIDDLE" + "B".repeat(4000);
+  const input = { file_path: "/x/y.ts", old_string: "foo", new_string: content };
+  const full = previewOf(input);
+  const idx = full.indexOf("AAAA");
+  const marked = `${full.slice(0, idx + 100)}⋯ 7800 code points elided ⋯${full.slice(full.length - 100)}`;
+  const s = await setup();
+  await on(s);
+  await permFor(s, "abcde", "Edit", marked);
+  await toolRan(s, "Edit", input);
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "allow", source: "terminal" }]);
+  const t = await setup();
+  await on(t);
+  await permFor(t, "fghij", "Edit", `${full.slice(0, 200)}…`);
+  await toolRan(t, "Edit", input);
+  await tick();
+  assert.deepEqual(t.clients[0]!.answered, [{ id: "fghij", decision: "allow", source: "terminal" }]);
+});
+
+test("a different input of the same tool is not a match and the request is not allowed or denied afterwards", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "abcde", "Bash", previewOf({ command: "rm -rf /tmp/x" }));
+  await toolRan(s, "Bash", { command: "rm -rf /tmp/xyz" }); // same 13-char head, not the same call
+  await stop(s);
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, [], "unknown: nothing posted");
+});
+
+test("two pending requests that both match exactly are not guessed", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "aaaaa", "Bash", previewOf({ command: "ls" }));
+  await permFor(s, "bbbbb", "Bash", previewOf({ command: "ls" }));
+  await toolRan(s, "Bash", { command: "ls" });
+  await stop(s);
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, []);
+});
+
+test("no comparable content gives no allow (no input, redacted or unserializable previews)", async () => {
+  for (const [preview, input] of [
+    ["", { command: "ls" }], ['{"command":"[REDACTED]"}', { command: "secret" }], ['{"x":"(value unserializable)"}', { x: 1 }],
+    ['{"command":"ls"}', undefined], ['{"command":"ls"}', "ls"],
+  ] as const) {
+    const s = await setup();
+    await on(s);
+    await permFor(s, "abcde", "Bash", preview);
+    await toolRan(s, "Bash", input);
+    await stop(s);
+    await tick();
+    assert.deepEqual(s.clients[0]!.answered, [], preview);
+  }
+});
+
+test("a tool of the request's name that ran (even failed) means no terminal deny at Stop", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "abcde", "Bash", previewOf({ command: "false" }));
+  await toolRan(s, "Bash", { command: "false" }, true); // exact and failed: it still ran, so allowed
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "allow", source: "terminal" }]);
+  const t = await setup();
+  await on(t);
+  await permFor(t, "fghij", "Bash", '{"command":"odd preview format"}');
+  await toolRan(t, "Bash", { command: "odd" }, true);
+  await stop(t);
+  await tick();
+  assert.deepEqual(t.clients[0]!.answered, []);
+});
+
+test("pending requests whose tool did not run are denied at Stop; others of the turn are left alone", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "aaaaa", "Bash", previewOf({ command: "ls" }));
+  await permFor(s, "bbbbb", "Write", previewOf({ file_path: "/a", content: "b" }));
+  await toolRan(s, "Bash", { command: "something else" });
+  await stop(s);
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "bbbbb", decision: "deny", source: "terminal" }]);
+});
+
+test("pushed channel text or a <channel> prompt never settles pending requests; a typed prompt does", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "abcde");
+  await s.clients[0]!.onMessage({ message_id: "m1", origin: "cockpit", text: "go" });
+  await tick();
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: s.pushed[0]!.content });
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: `<channel source="sessionweave">\n${s.pushed[0]!.content}\n</channel>` });
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, []);
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "typed by the user" });
+  await tick();
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "deny", source: "terminal" }]);
 });

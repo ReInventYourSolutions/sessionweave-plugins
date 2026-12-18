@@ -8,7 +8,7 @@ export type HookRequest =
   | {
     op: "mirror"; session_id: string; entries: { role: "user" | "assistant" | "tool" | "note"; text: string }[];
     /** PostToolUse: the tool that just ran (lets the server infer a terminal permission answer). */
-    tool?: { name: string; input?: unknown };
+    tool?: { name: string; input?: unknown; failed?: boolean };
     /** Stop: the turn is over, so no permission dialog of it is still open. */
     turn_end?: boolean;
   };

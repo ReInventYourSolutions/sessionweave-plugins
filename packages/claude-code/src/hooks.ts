@@ -75,6 +75,15 @@ export async function handleHook(p: any, deps: HookDeps): Promise<object | null>
           ...(typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input } } : {}),
         }, MIRROR_TIMEOUT_MS);
         return null;
+      case "PostToolUseFailure": {
+        const err = typeof p.error === "string" ? p.error : "";
+        await deps.call({
+          op: "mirror", session_id: sid,
+          entries: [{ role: "tool", text: `${toolEntry({ tool_name: p.tool_name, tool_input: p.tool_input }).text} → error: ${oneLine(err, 200)}` }],
+          ...(typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input, failed: true } } : {}),
+        }, MIRROR_TIMEOUT_MS);
+        return null;
+      }
       case "Stop": {
         const text = typeof p.last_assistant_message === "string" ? p.last_assistant_message.trim() : "";
         await deps.call({ op: "mirror", session_id: sid, entries: text ? [{ role: "assistant", text }] : [], turn_end: true }, MIRROR_TIMEOUT_MS);

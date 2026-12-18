@@ -70,7 +70,7 @@ const OWNER_CMD = /^\s*\/(?:sessionweave:)?remote-session-control(?:[ \t]+([^\n]
 
 type Action = "on" | "off";
 interface Arm { sessionId: string; action: Action; name?: string; permissions: boolean; expires: number }
-interface Pend { tool: string; preview: string; ask: Promise<boolean> }
+interface Pend { tool: string; preview: string; ask: Promise<boolean>; /** a tool of this name ran after the request: its outcome is unknown unless matched exactly */ ran: boolean }
 
 function parseOwnerCommand(args: string): { action: Action | "status"; name?: string; permissions: boolean } {
   const tokens = args.trim().split(/\s+/).filter(Boolean);
@@ -80,19 +80,37 @@ function parseOwnerCommand(args: string): { action: Action | "status"; name?: st
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
 
-const fold = (x: string) => x.replace(/\s+/g, " ").trim();
-/** Does a finished tool call look like the one a pending permission request was about? */
-function matchesRequest(p: Pend, name: string, input: unknown): boolean {
-  if (p.tool !== name) return false;
-  if (!input || typeof input !== "object") return true;
-  const prev = fold(p.preview);
-  for (const v of Object.values(input as Record<string, unknown>)) {
-    if (typeof v !== "string" || !v.trim()) continue;
-    const head = fold(v).slice(0, 40);
-    // the preview is sanitised (quotes, invisibles) and may elide the middle of long values: compare a short head
-    if (head && !prev.includes(head.replace(/["\\]/g, ""))  && !prev.includes(head)) return false;
+/** Whitespace is folded by Claude Code in the preview and escaped (\n) in JSON: compare without either. */
+const compact = (x: string) => x.replace(/\\[nrt]/g, "").replace(/\s+/g, "");
+const ELISION = /⋯\s*\d+ code points elided\s*⋯/;
+
+/**
+ * Exact correlation of a finished tool call with a pending permission request: the request's `input_preview`
+ * (JSON-shaped text of the tool input) must be the JSON serialization of the tool input, allowing only the
+ * truncation Claude Code documents (an elision marker in the middle, or a trailing ellipsis on old clients).
+ * Anything else (no input, redacted or unserializable previews, a different call) is no match.
+ */
+export function previewMatches(preview: string, input: unknown): boolean {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
+  let full: string;
+  try { full = compact(JSON.stringify(input)); } catch { return false; }
+  const trailing = /…\s*$/.test(preview) && !ELISION.test(preview);
+  const pieces = preview.split(ELISION).map((x, i, arr) => compact(trailing && i === arr.length - 1 ? x.replace(/…\s*$/, "") : x));
+  if (pieces.length === 1) {
+    const only = pieces[0]!;
+    if (only.length < 2) return false;
+    return trailing ? full.startsWith(only) && only.length < full.length : full === only;
   }
-  return true;
+  const first = pieces[0]!; const last = pieces[pieces.length - 1]!;
+  if (!first || !last || !full.startsWith(first) || !full.endsWith(last)) return false;
+  let pos = first.length;
+  for (const mid of pieces.slice(1, -1)) {
+    const at = full.indexOf(mid, pos);
+    if (at < 0) return false;
+    pos = at + mid.length;
+  }
+  return pos <= full.length - last.length;
 }
 
 export function createChannel(deps: ChannelDeps) {
@@ -173,7 +191,7 @@ export function createChannel(deps: ChannelDeps) {
         return false;
       },
     );
-    pendingPerms.set(params.request_id, { tool: params.tool_name, preview: params.input_preview, ask });
+    pendingPerms.set(params.request_id, { tool: params.tool_name, preview: params.input_preview, ask, ran: false });
     if (pendingPerms.size > REMEMBER_MAX) pendingPerms.delete(pendingPerms.keys().next().value as string);
     await ask;
   });
@@ -196,7 +214,20 @@ export function createChannel(deps: ChannelDeps) {
       } else deps.log(`could not report the terminal answer for ${id}: ${errText(e)}`);
     }
   }
-  const settleAll = (s: Sess, decision: Decision) => { for (const id of [...pendingPerms.keys()]) void terminalAnswer(s, id, decision); };
+  /** The turn is over or a new user prompt arrived: requests whose tool never ran were denied/abandoned. Requests whose tool ran are unknown: post nothing. */
+  const settleOpen = (s: Sess) => {
+    for (const [id, rec] of [...pendingPerms]) {
+      if (rec.ran) pendingPerms.delete(id); else void terminalAnswer(s, id, "deny");
+    }
+  };
+  /** A tool ran (succeeded or failed): allowed only on an exact, unique match; otherwise mark the same-named requests unknown. */
+  const toolFinished = (s: Sess, name: string, input: unknown) => {
+    const same = [...pendingPerms].filter(([, r]) => r.tool === name);
+    if (same.length === 0) return;
+    const exact = same.filter(([, r]) => previewMatches(r.preview, input));
+    if (exact.length === 1) { void terminalAnswer(s, exact[0]![0], "allow"); return; }
+    for (const [, r] of exact.length > 1 ? exact : same) r.ran = true;
+  };
 
   // ---- activation ----
   function deactivate(s: Sess): void {
@@ -397,21 +428,18 @@ export function createChannel(deps: ChannelDeps) {
     const s = live();
     if (!s) return pass;
     if (req.op === "mirror") {
-      if (req.tool && typeof req.tool.name === "string") {
-        for (const [id, rec] of pendingPerms) {
-          if (matchesRequest(rec, req.tool.name, req.tool.input)) { void terminalAnswer(s, id, "allow"); break; }
-        }
-      }
-      if (req.turn_end) settleAll(s, "deny");
+      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input);
+      if (req.turn_end) settleOpen(s);
       post(s, req.entries);
       return pass;
     }
     if (req.op !== "prompt" || typeof req.prompt !== "string") return pass;
-    settleAll(s, "deny"); // a new prompt: whatever dialog was open is closed
     const text = req.prompt;
-    // What this server pushed is already in the broker transcript (the broker wrote it when it delivered it).
+    // What this server pushed is already in the broker transcript (the broker wrote it when it delivered it),
+    // and is not the user typing: it must not settle permission requests either.
     if (/^\s*<channel[\s>]/.test(text)) return pass;
     for (const p of pushed) if (text.includes(p)) return pass;
+    settleOpen(s); // a user-typed prompt: whatever dialog was open is closed
     if (/^\s*\/(?:sessionweave:)?remote-session-control/.test(text)) return pass;
     if (!/^\s*@rs-/i.test(text)) { post(s, [{ role: "user", text }]); return pass; }
     const m = parseMention(text.trim());

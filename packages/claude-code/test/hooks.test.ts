@@ -86,3 +86,11 @@ test("mirror hooks use a short timeout, the prompt hook a long one", async () =>
   assert.ok(calls[1]!.timeoutMs <= 3000, "an ordinary prompt never waits long on the server");
   assert.ok(calls[2]!.timeoutMs >= 10000, "a send may wait for the broker");
 });
+
+test("PostToolUseFailure mirrors an error line and reports the tool as failed", async () => {
+  const { calls, deps } = mk();
+  await handleHook({ ...base, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "false" }, error: "Exit code 1\nboom", tool_use_id: "t1" }, deps);
+  const req: any = calls[0]!.req;
+  assert.deepEqual(req.tool, { name: "Bash", input: { command: "false" }, failed: true });
+  assert.match(req.entries[0].text, /^Bash false → error: Exit code 1 boom/);
+});

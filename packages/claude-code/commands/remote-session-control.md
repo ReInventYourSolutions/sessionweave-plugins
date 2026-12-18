@@ -1,5 +1,6 @@
 ---
 description: Follow and drive this Claude Code session from the SessionWeave Cockpit (usage: [name] [--no-permissions] | off | status)
+disable-model-invocation: true
 argument-hint: "[name] [--no-permissions] | off | status"
 ---
 
