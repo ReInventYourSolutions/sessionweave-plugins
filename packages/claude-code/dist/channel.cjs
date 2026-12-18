@@ -22939,34 +22939,103 @@ function parseOwnerCommand(args) {
   if (first === "status") return { action: "status", permissions: true };
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
-var compact = (x) => x.replace(/\\[nrt]/g, "").replace(/\s+/g, "");
-var ELISION = /⋯\s*\d+ code points elided\s*⋯/;
+var ELISION = /⋯\s*(\d+) code points elided\s*⋯/;
+var ELISION_G = /⋯\s*(\d+) code points elided\s*⋯/g;
+var FIELD_CAP = 3500;
+var OLD_CAP = 200;
+function canon(text, inString = false) {
+  let out = "";
+  let inStr = inString;
+  let space = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (c === "\\") {
+        const n = text[i + 1];
+        i++;
+        if (n === "n" || n === "r" || n === "t") {
+          if (!space) out += " ";
+          space = true;
+          continue;
+        }
+        out += c + (n ?? "");
+        space = false;
+        continue;
+      }
+      if (/\s/.test(c)) {
+        if (!space) out += " ";
+        space = true;
+        continue;
+      }
+      space = false;
+      out += c;
+      if (c === '"') inStr = false;
+    } else {
+      if (/\s/.test(c)) continue;
+      out += c;
+      if (c === '"') {
+        inStr = true;
+        space = false;
+      }
+    }
+  }
+  return { out, inString: inStr };
+}
+var cpLen = (x) => [...x].length;
+function hasLongValue(v) {
+  if (typeof v === "string") return cpLen(v) > FIELD_CAP;
+  if (v && typeof v === "object") return Object.values(v).some(hasLongValue);
+  return false;
+}
 function previewMatches(preview, input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
-  let full;
+  let json;
   try {
-    full = compact(JSON.stringify(input));
+    json = JSON.stringify(input);
   } catch {
     return false;
   }
-  const trailing = /…\s*$/.test(preview) && !ELISION.test(preview);
-  const pieces = preview.split(ELISION).map((x, i, arr) => compact(trailing && i === arr.length - 1 ? x.replace(/…\s*$/, "") : x));
-  if (pieces.length === 1) {
-    const only = pieces[0];
-    if (only.length < 2) return false;
-    return trailing ? full.startsWith(only) && only.length < full.length : full === only;
+  const full = canon(json).out;
+  const markers = [...preview.matchAll(ELISION_G)];
+  if (markers.length > 0 && hasLongValue(input)) {
+    const pieces = preview.split(ELISION);
+    const texts = pieces.filter((_, i) => i % 2 === 0);
+    let inStr = false;
+    const canonical = [];
+    for (let i = 0; i < texts.length; i++) {
+      if (i > 0 && !inStr) {
+        canonical.length = 0;
+        break;
+      }
+      const c = canon(texts[i], i > 0);
+      canonical.push(c.out);
+      inStr = c.inString;
+    }
+    if (canonical.length === texts.length && texts.length >= 2) {
+      const first = canonical[0];
+      const last = canonical[canonical.length - 1];
+      const kept = canonical.reduce((n, x) => n + cpLen(x), 0);
+      const elided = markers.reduce((n, m) => n + Number(m[1]), 0);
+      const gap = cpLen(full) - kept;
+      const consistent = elided >= 1 && Math.abs(gap - elided) <= Math.max(50, Math.floor(cpLen(full) * 0.05));
+      if (first.length >= 20 && last.length >= 20 && consistent && full.startsWith(first) && full.endsWith(last)) {
+        let pos = first.length;
+        for (const mid of canonical.slice(1, -1)) {
+          const at = full.indexOf(mid, pos);
+          if (at < 0) return false;
+          pos = at + mid.length;
+        }
+        if (pos <= full.length - last.length) return true;
+      }
+    }
   }
-  const first = pieces[0];
-  const last = pieces[pieces.length - 1];
-  if (!first || !last || !full.startsWith(first) || !full.endsWith(last)) return false;
-  let pos = first.length;
-  for (const mid of pieces.slice(1, -1)) {
-    const at = full.indexOf(mid, pos);
-    if (at < 0) return false;
-    pos = at + mid.length;
+  if (preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview) && !/…\s*$/.test(json)) {
+    const head = canon(preview.replace(/…\s*$/, "")).out;
+    return head.length >= 20 && head.length < full.length && full.startsWith(head);
   }
-  return pos <= full.length - last.length;
+  const p = canon(preview).out;
+  return p.length >= 2 && p === full;
 }
 function createChannel(deps) {
   const server = new Server(
@@ -23060,15 +23129,29 @@ ${visible(params.input_preview)}` : "");
       } else deps.log(`could not report the terminal answer for ${id}: ${errText(e)}`);
     }
   }
+  const timers = /* @__PURE__ */ new Set();
   const settleOpen = (s) => {
-    for (const [id, rec] of [...pendingPerms]) {
-      if (rec.ran) pendingPerms.delete(id);
-      else void terminalAnswer(s, id, "deny");
-    }
+    const snapshot = [...pendingPerms.keys()];
+    if (snapshot.length === 0) return;
+    const t = setTimeout(() => {
+      timers.delete(t);
+      for (const id of snapshot) {
+        const rec = pendingPerms.get(id);
+        if (!rec) continue;
+        if (rec.ran) pendingPerms.delete(id);
+        else void terminalAnswer(s, id, "deny");
+      }
+    }, deps.denyGraceMs ?? 3e3);
+    t.unref?.();
+    timers.add(t);
   };
-  const toolFinished = (s, name, input) => {
+  const toolFinished = (s, name, input, failed) => {
     const same = [...pendingPerms].filter(([, r]) => r.tool === name);
     if (same.length === 0) return;
+    if (failed) {
+      for (const [, r] of same) r.ran = true;
+      return;
+    }
     const exact = same.filter(([, r]) => previewMatches(r.preview, input));
     if (exact.length === 1) {
       void terminalAnswer(s, exact[0][0], "allow");
@@ -23296,7 +23379,7 @@ ${resumeCommand(cur.session_id)}
     const s = live();
     if (!s) return pass;
     if (req.op === "mirror") {
-      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input);
+      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input, req.tool.failed === true);
       if (req.turn_end) settleOpen(s);
       post(s, req.entries);
       return pass;
@@ -23326,6 +23409,8 @@ ${resumeCommand(cur.session_id)}
   async function shutdown() {
     const s = sess;
     sess = null;
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
     if (s) {
       try {
         s.client.close();

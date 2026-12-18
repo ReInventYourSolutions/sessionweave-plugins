@@ -25,6 +25,8 @@ export interface ChannelDeps {
   sessionWaitMs: number;
   log(msg: string): void;
   now?(): number;
+  /** Grace before a terminal deny is inferred at Stop / the next prompt (default 3000 ms). */
+  denyGraceMs?: number;
 }
 
 
@@ -80,37 +82,100 @@ function parseOwnerCommand(args: string): { action: Action | "status"; name?: st
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
 
-/** Whitespace is folded by Claude Code in the preview and escaped (\n) in JSON: compare without either. */
-const compact = (x: string) => x.replace(/\\[nrt]/g, "").replace(/\s+/g, "");
-const ELISION = /⋯\s*\d+ code points elided\s*⋯/;
+const ELISION = /⋯\s*(\d+) code points elided\s*⋯/;
+const ELISION_G = /⋯\s*(\d+) code points elided\s*⋯/g;
+const FIELD_CAP = 3500; // code points per top-level field before Claude Code elides
+const OLD_CAP = 200; // UTF-16 units before clients older than 2.1.211 cut with a trailing ellipsis
+
+/**
+ * Canonical form for comparison. Outside JSON strings all whitespace goes (its amount is not documented);
+ * INSIDE strings whitespace is folded, never deleted: `\n`, `\r`, `\t` escapes and real whitespace runs become one space.
+ * `inString` says where the text starts (a piece after an elision marker starts inside a value).
+ */
+function canon(text: string, inString = false): { out: string; inString: boolean } {
+  let out = "";
+  let inStr = inString;
+  let space = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (inStr) {
+      if (c === "\\") {
+        const n = text[i + 1];
+        i++;
+        if (n === "n" || n === "r" || n === "t") { if (!space) out += " "; space = true; continue; }
+        out += c + (n ?? ""); space = false; continue;
+      }
+      if (/\s/.test(c)) { if (!space) out += " "; space = true; continue; }
+      space = false;
+      out += c;
+      if (c === '"') inStr = false;
+    } else {
+      if (/\s/.test(c)) continue;
+      out += c;
+      if (c === '"') { inStr = true; space = false; }
+    }
+  }
+  return { out, inString: inStr };
+}
+
+const cpLen = (x: string) => [...x].length;
+function hasLongValue(v: unknown): boolean {
+  if (typeof v === "string") return cpLen(v) > FIELD_CAP;
+  if (v && typeof v === "object") return Object.values(v as object).some(hasLongValue);
+  return false;
+}
 
 /**
  * Exact correlation of a finished tool call with a pending permission request: the request's `input_preview`
- * (JSON-shaped text of the tool input) must be the JSON serialization of the tool input, allowing only the
- * truncation Claude Code documents (an elision marker in the middle, or a trailing ellipsis on old clients).
- * Anything else (no input, redacted or unserializable previews, a different call) is no match.
+ * (JSON-shaped text of the tool input) must be the JSON serialization of the tool input, whitespace-exact inside
+ * values. Truncation is accepted only where Claude Code really truncates: an elision marker only when some value of
+ * the input is over the per-field cap, with non-trivial exact head and tail and a consistent count; a trailing
+ * ellipsis only at the old 200-unit cut. Anything else (no input, redacted or unserializable previews, a marker
+ * typed by the model into a short command) is compared literally or is no match.
  */
 export function previewMatches(preview: string, input: unknown): boolean {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
-  let full: string;
-  try { full = compact(JSON.stringify(input)); } catch { return false; }
-  const trailing = /…\s*$/.test(preview) && !ELISION.test(preview);
-  const pieces = preview.split(ELISION).map((x, i, arr) => compact(trailing && i === arr.length - 1 ? x.replace(/…\s*$/, "") : x));
-  if (pieces.length === 1) {
-    const only = pieces[0]!;
-    if (only.length < 2) return false;
-    return trailing ? full.startsWith(only) && only.length < full.length : full === only;
+  let json: string;
+  try { json = JSON.stringify(input); } catch { return false; }
+  const full = canon(json).out;
+  const markers = [...preview.matchAll(ELISION_G)];
+  if (markers.length > 0 && hasLongValue(input)) {
+    const pieces = preview.split(ELISION);
+    // split() with a capture group interleaves the counts: pieces at even indexes
+    const texts = pieces.filter((_, i) => i % 2 === 0);
+    let inStr = false;
+    const canonical: string[] = [];
+    for (let i = 0; i < texts.length; i++) {
+      if (i > 0 && !inStr) { canonical.length = 0; break; } // a marker outside a string value is not Claude's
+      const c = canon(texts[i]!, i > 0);
+      canonical.push(c.out);
+      inStr = c.inString;
+    }
+    if (canonical.length === texts.length && texts.length >= 2) {
+      const first = canonical[0]!; const last = canonical[canonical.length - 1]!;
+      const kept = canonical.reduce((n, x) => n + cpLen(x), 0);
+      const elided = markers.reduce((n, m) => n + Number(m[1]), 0);
+      const gap = cpLen(full) - kept;
+      const consistent = elided >= 1 && Math.abs(gap - elided) <= Math.max(50, Math.floor(cpLen(full) * 0.05));
+      if (first.length >= 20 && last.length >= 20 && consistent && full.startsWith(first) && full.endsWith(last)) {
+        let pos = first.length;
+        for (const mid of canonical.slice(1, -1)) {
+          const at = full.indexOf(mid, pos);
+          if (at < 0) return false;
+          pos = at + mid.length;
+        }
+        if (pos <= full.length - last.length) return true;
+      }
+    }
+    // not a plausible real elision: fall through and compare the text literally
   }
-  const first = pieces[0]!; const last = pieces[pieces.length - 1]!;
-  if (!first || !last || !full.startsWith(first) || !full.endsWith(last)) return false;
-  let pos = first.length;
-  for (const mid of pieces.slice(1, -1)) {
-    const at = full.indexOf(mid, pos);
-    if (at < 0) return false;
-    pos = at + mid.length;
+  if (preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview) && !/…\s*$/.test(json)) {
+    const head = canon(preview.replace(/…\s*$/, "")).out;
+    return head.length >= 20 && head.length < full.length && full.startsWith(head);
   }
-  return pos <= full.length - last.length;
+  const p = canon(preview).out;
+  return p.length >= 2 && p === full;
 }
 
 export function createChannel(deps: ChannelDeps) {
@@ -215,15 +280,29 @@ export function createChannel(deps: ChannelDeps) {
     }
   }
   /** The turn is over or a new user prompt arrived: requests whose tool never ran were denied/abandoned. Requests whose tool ran are unknown: post nothing. */
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   const settleOpen = (s: Sess) => {
-    for (const [id, rec] of [...pendingPerms]) {
-      if (rec.ran) pendingPerms.delete(id); else void terminalAnswer(s, id, "deny");
-    }
+    // Stop and PostToolUse are async hooks and may be processed out of order: wait before denying, and only
+    // for the requests that were already open now (a new turn's requests are not ours to settle).
+    const snapshot = [...pendingPerms.keys()];
+    if (snapshot.length === 0) return;
+    const t = setTimeout(() => {
+      timers.delete(t);
+      for (const id of snapshot) {
+        const rec = pendingPerms.get(id);
+        if (!rec) continue;
+        if (rec.ran) pendingPerms.delete(id); else void terminalAnswer(s, id, "deny");
+      }
+    }, deps.denyGraceMs ?? 3000);
+    t.unref?.();
+    timers.add(t);
   };
   /** A tool ran (succeeded or failed): allowed only on an exact, unique match; otherwise mark the same-named requests unknown. */
-  const toolFinished = (s: Sess, name: string, input: unknown) => {
+  const toolFinished = (s: Sess, name: string, input: unknown, failed: boolean) => {
     const same = [...pendingPerms].filter(([, r]) => r.tool === name);
     if (same.length === 0) return;
+    // A failed tool proves nothing: a denied tool can surface as a failure. Unknown, never allow, never deny.
+    if (failed) { for (const [, r] of same) r.ran = true; return; }
     const exact = same.filter(([, r]) => previewMatches(r.preview, input));
     if (exact.length === 1) { void terminalAnswer(s, exact[0]![0], "allow"); return; }
     for (const [, r] of exact.length > 1 ? exact : same) r.ran = true;
@@ -428,7 +507,7 @@ export function createChannel(deps: ChannelDeps) {
     const s = live();
     if (!s) return pass;
     if (req.op === "mirror") {
-      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input);
+      if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input, req.tool.failed === true);
       if (req.turn_end) settleOpen(s);
       post(s, req.entries);
       return pass;
@@ -459,6 +538,8 @@ export function createChannel(deps: ChannelDeps) {
   async function shutdown(): Promise<void> {
     const s = sess;
     sess = null;
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
     if (s) { try { s.client.close(); } catch { /* ignore */ } deactivate(s); }
   }
 

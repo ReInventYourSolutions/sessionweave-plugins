@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { RemoteError, brokerSummary, loadState, saveState, visible, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
+import { previewMatches } from "../src/channel.ts";
 import { setup, tick } from "./fakes.ts";
 
 type S = Awaited<ReturnType<typeof setup>>;
@@ -452,11 +453,11 @@ test("a request still pending at Stop (or at the next prompt) was denied at the 
   await on(s);
   await permFor(s, "aaaaa");
   await s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], turn_end: true });
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, [{ id: "aaaaa", decision: "deny", source: "terminal" }]);
   await permFor(s, "bbbbb");
   await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "next thing" });
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered.at(-1), { id: "bbbbb", decision: "deny", source: "terminal" });
 });
 
@@ -467,7 +468,7 @@ test("when the Cockpit answered first nothing is inferred or posted for that req
   await s.clients[0]!.onAnswer({ request_id: "abcde", decision: "allow" });
   await toolRan(s);
   await s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], turn_end: true });
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, []);
   assert.deepEqual(s.verdicts, [{ request_id: "abcde", behavior: "allow" }]);
 });
@@ -526,7 +527,7 @@ test("a truncated preview (elision marker in the middle, or a trailing ellipsis)
   const input = { file_path: "/x/y.ts", old_string: "foo", new_string: content };
   const full = previewOf(input);
   const idx = full.indexOf("AAAA");
-  const marked = `${full.slice(0, idx + 100)}⋯ 7800 code points elided ⋯${full.slice(full.length - 100)}`;
+  const marked = `${full.slice(0, idx + 100)}⋯ ${full.length - (idx + 100) - 100} code points elided ⋯${full.slice(full.length - 100)}`;
   const s = await setup();
   await on(s);
   await permFor(s, "abcde", "Edit", marked);
@@ -547,7 +548,7 @@ test("a different input of the same tool is not a match and the request is not a
   await permFor(s, "abcde", "Bash", previewOf({ command: "rm -rf /tmp/x" }));
   await toolRan(s, "Bash", { command: "rm -rf /tmp/xyz" }); // same 13-char head, not the same call
   await stop(s);
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, [], "unknown: nothing posted");
 });
 
@@ -558,7 +559,7 @@ test("two pending requests that both match exactly are not guessed", async () =>
   await permFor(s, "bbbbb", "Bash", previewOf({ command: "ls" }));
   await toolRan(s, "Bash", { command: "ls" });
   await stop(s);
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, []);
 });
 
@@ -572,24 +573,25 @@ test("no comparable content gives no allow (no input, redacted or unserializable
     await permFor(s, "abcde", "Bash", preview);
     await toolRan(s, "Bash", input);
     await stop(s);
-    await tick();
+    await tick(80);
     assert.deepEqual(s.clients[0]!.answered, [], preview);
   }
 });
 
-test("a tool of the request's name that ran (even failed) means no terminal deny at Stop", async () => {
+test("a failed tool of the request's name is unknown: no allow and no deny", async () => {
   const s = await setup();
   await on(s);
   await permFor(s, "abcde", "Bash", previewOf({ command: "false" }));
-  await toolRan(s, "Bash", { command: "false" }, true); // exact and failed: it still ran, so allowed
-  await tick();
-  assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "allow", source: "terminal" }]);
+  await toolRan(s, "Bash", { command: "false" }, true); // exact but failed: a denied tool can surface as a failure
+  await stop(s);
+  await tick(80);
+  assert.deepEqual(s.clients[0]!.answered, [], "failed: unknown, never allow, never deny");
   const t = await setup();
   await on(t);
   await permFor(t, "fghij", "Bash", '{"command":"odd preview format"}');
   await toolRan(t, "Bash", { command: "odd" }, true);
   await stop(t);
-  await tick();
+  await tick(80);
   assert.deepEqual(t.clients[0]!.answered, []);
 });
 
@@ -600,7 +602,7 @@ test("pending requests whose tool did not run are denied at Stop; others of the 
   await permFor(s, "bbbbb", "Write", previewOf({ file_path: "/a", content: "b" }));
   await toolRan(s, "Bash", { command: "something else" });
   await stop(s);
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, [{ id: "bbbbb", decision: "deny", source: "terminal" }]);
 });
 
@@ -615,6 +617,63 @@ test("pushed channel text or a <channel> prompt never settles pending requests; 
   await tick();
   assert.deepEqual(s.clients[0]!.answered, []);
   await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "typed by the user" });
-  await tick();
+  await tick(80);
   assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "deny", source: "terminal" }]);
+});
+
+// ---- round 3 ----
+test("whitespace differences inside values never match; folding of runs and escapes does", () => {
+  const no: [string, unknown][] = [
+    ['{"command":"rm -rf / tmp/x"}', { command: "rm -rf /tmp/x" }],
+    ['{"command":"rm -rf proj backup"}', { command: "rm -rf projbackup" }],
+    ['{"command":"ab"}', { command: "a\tb" }],
+    ['{"command":"a b"}', { command: "ab" }],
+  ];
+  for (const [prev, inp] of no) assert.equal(previewMatches(prev, inp), false, prev);
+  const yes: [string, unknown][] = [
+    ['{"command":"echo  hi"}', { command: "echo  hi" }],
+    ['{"command":"a b c"}', { command: "a\nb\t\tc" }],
+    ['{ "command": "a b" }', { command: "a b" }],
+    ['{"command":"say \\"hi\\" and \\\\ done"}', { command: 'say "hi" and \\ done' }],
+    ['{"file_path":"/a b/c","old_string":"x y"}', { file_path: "/a b/c", old_string: "x\ny" }],
+  ];
+  for (const [prev, inp] of yes) assert.equal(previewMatches(prev, inp), true, prev);
+});
+
+test("an elision marker the model typed into a short command is literal text, never a wildcard", async () => {
+  const MARK = "⋯ 5 code points elided ⋯";
+  assert.equal(previewMatches(`{"command":"echo AAAAAAAAAAAAAAAAAAAAAAAA${MARK}ZZZZZZZZZZZZZZZZZZZZZZZZ"}`, { command: "echo AAAAAAAAAAAAAAAAAAAAAAAAevilZZZZZZZZZZZZZZZZZZZZZZZZ" }), false);
+  assert.equal(previewMatches(`{"command":"x${MARK}y"}`, { command: "xevily" }), false);
+  // when the model really wrote it, the literal text equals itself
+  assert.equal(previewMatches(`{"command":"x${MARK}y"}`, { command: `x${MARK}y` }), true);
+  // a long value with trivial parts, an inconsistent count, or a marker outside a string is not accepted either
+  const big = "q".repeat(4000);
+  const full = JSON.stringify({ command: big });
+  assert.equal(previewMatches(`{"command":"q${MARK}q"}`, { command: big }), false);
+  assert.equal(previewMatches(`${full.slice(0, 60)}⋯ 5 code points elided ⋯${full.slice(-60)}`, { command: big }), false);
+  const ok = `${full.slice(0, 60)}⋯ ${full.length - 120} code points elided ⋯${full.slice(-60)}`;
+  assert.equal(previewMatches(ok, { command: big }), true);
+  assert.equal(previewMatches(ok, { command: `${big.slice(0, 3000)}x${big.slice(3001)}` }), true, "the middle is elided: only head and tail are comparable");
+  assert.equal(previewMatches(ok, { command: `x${big.slice(1)}` }), false);
+});
+
+test("Stop processed before the async PostToolUse of an allowed tool posts no false deny", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "abcde");
+  await stop(s); // the async Stop hook overtook PostToolUse
+  await tick(5);
+  await toolRan(s);
+  await tick(80);
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "abcde", decision: "allow", source: "terminal" }]);
+});
+
+test("a request opened after the Stop is not denied by that Stop's grace timer", async () => {
+  const s = await setup();
+  await on(s);
+  await permFor(s, "aaaaa");
+  await stop(s);
+  await permFor(s, "bbbbb", "Write", previewOf({ file_path: "/a", content: "b" }));
+  await tick(80);
+  assert.deepEqual(s.clients[0]!.answered, [{ id: "aaaaa", decision: "deny", source: "terminal" }]);
 });

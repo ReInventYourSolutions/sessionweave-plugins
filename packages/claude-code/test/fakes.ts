@@ -74,6 +74,7 @@ export async function setup(o: Opts = {}) {
     readCurrent: () => current,
     sessionWaitMs: 50,
     log: (m) => logs.push(m),
+    denyGraceMs: 20,
     ...(o.now ? { now: o.now } : {}),
   };
   const ch = createChannel(deps);
