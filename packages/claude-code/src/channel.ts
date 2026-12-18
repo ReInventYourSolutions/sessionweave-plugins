@@ -195,7 +195,7 @@ export function createChannel(deps: ChannelDeps) {
 
   /** The owner wrote `@rs-x ...` in this conversation's Cockpit chat: tell the model what was sent (a record, no action). */
   async function onSent(s: Sess, sent: SentNotice): Promise<void> {
-    const content = wrapRemoteSent(sent, { noAction: true }); // a channel message starts a turn: it says no action is needed
+    const content = wrapRemoteSent(sent); // a channel message starts a turn: the text says no action is needed
     const meta = { message_id: String(sent.message_id).replace(/[^\w-]/g, "").slice(0, 64) };
     remember(content);
     try {

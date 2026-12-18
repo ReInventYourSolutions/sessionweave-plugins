@@ -560,6 +560,7 @@ test("remote.sent: the owner's @rs-x from this chat is added as context without 
   assert.equal(added[0].sessionID, S1);
   assert.equal(added[0].resume, false, "informational: no turn is started for it");
   assert.equal(added[0].text, wrapRemoteSent({ to: "rs-bbbb", text: "please run the tests" }));
+  assert.match(added[0].text, /no action is needed/);
   assert.ok(added[0].text.startsWith("[SessionWeave · the owner sent this to @rs-bbbb from this chat"));
   // its inbox event is not posted to the Cockpit as something the user typed
   oc.emit("session.inbox.enqueued", { sessionID: S1, inboxID: "i", item: { type: "synthetic", delivery: "queue", payload: { text: added[0].text } } });

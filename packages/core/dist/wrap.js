@@ -109,13 +109,13 @@ export function wrapInbound(msg) {
 /**
  * Informational record for the SENDER's own conversation: the owner wrote `@rs-x ...` in this chat in the
  * Cockpit and the broker delivered it to x (event `remote.sent`). Owner authority, but no action is requested:
- * it only tells the agent what was sent and where the reply will come from.
+ * it only tells the agent what was sent and where the reply will come from, and says so (one text for every
+ * runtime, since Claude Code delivers it as a turn-starting message).
  */
-export function wrapRemoteSent(sent, opts = {}) {
+export function wrapRemoteSent(sent) {
     const rsid = rsidField(sent.to);
-    // noAction: for runtimes that must deliver it as a turn-starting message; it then says so.
     return (`[SessionWeave · the owner sent this to @${rsid} from this chat — its reply will arrive as a message from @${rsid}.` +
-        `${opts.noAction ? " This is only a record: no action is needed." : ""}]\n` +
+        ` This is only a record: no action is needed.]\n` +
         escapeBody(sent.text));
 }
 /** Note shown in the sender's own conversation after a peer send. */

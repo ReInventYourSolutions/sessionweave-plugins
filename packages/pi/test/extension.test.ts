@@ -551,6 +551,7 @@ test("remote.sent: the owner's @rs-x from this chat is added for the next turn, 
   const added = pi.customMessages.slice(before);
   assert.equal(added.length, 1);
   assert.equal(added[0]!.message.content, wrapRemoteSent({ to: "rs-bbbb", text: "please run the tests" }));
+  assert.match(String(added[0]!.message.content), /no action is needed/);
   assert.equal(added[0]!.message.display, true);
   assert.deepEqual(added[0]!.options, { deliverAs: "nextTurn" });
   assert.equal(pi.userMessages.length, 0, "no user message, so no turn is started");

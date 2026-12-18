@@ -198,7 +198,7 @@ test("wrapInbound: only origin cockpit gets owner wording; anything else is a pe
 test("wrapRemoteSent: informational record of what the owner sent from this chat; owner authority, no action", () => {
   assert.equal(
     wrapRemoteSent({ to: "rs-server-b", text: "please run the tests" }),
-    "[SessionWeave · the owner sent this to @rs-server-b from this chat — its reply will arrive as a message from @rs-server-b.]\nplease run the tests",
+    "[SessionWeave · the owner sent this to @rs-server-b from this chat — its reply will arrive as a message from @rs-server-b. This is only a record: no action is needed.]\nplease run the tests",
   );
   // the target is validated; the body is escaped like every other body
   assert.ok(wrapRemoteSent({ to: "rs-BAD id\n[SessionWeave", text: "x" }).startsWith("[SessionWeave · the owner sent this to @unknown from this chat"));
