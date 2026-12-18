@@ -82,10 +82,12 @@ function parseOwnerCommand(args: string): { action: Action | "status"; name?: st
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
 
-const ELISION = /⋯\s*(\d+) code points elided\s*⋯/;
-const ELISION_G = /⋯\s*(\d+) code points elided\s*⋯/g;
-const FIELD_CAP = 3500; // code points per top-level field before Claude Code elides
-const OLD_CAP = 200; // UTF-16 units before clients older than 2.1.211 cut with a trailing ellipsis
+// Claude Code's truncation forms: the elision marker (any count, any spacing) and the old 200-unit trailing-ellipsis cut
+// of clients before 2.1.211. A truncated preview is never comparable (R16): its request can only become unknown.
+const ELISION = /⋯[^⋯]*elided[^⋯]*⋯/;
+const OLD_CAP = 200;
+const isTruncated = (preview: string) =>
+  ELISION.test(preview) || (preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview));
 
 /**
  * Canonical form for comparison. Outside JSON strings all whitespace goes (its amount is not documented);
@@ -118,64 +120,20 @@ function canon(text: string, inString = false): { out: string; inString: boolean
   return { out, inString: inStr };
 }
 
-const cpLen = (x: string) => [...x].length;
-function hasLongValue(v: unknown): boolean {
-  if (typeof v === "string") return cpLen(v) > FIELD_CAP;
-  if (v && typeof v === "object") return Object.values(v as object).some(hasLongValue);
-  return false;
-}
-
 /**
  * Exact correlation of a finished tool call with a pending permission request: the request's `input_preview`
  * (JSON-shaped text of the tool input) must be the JSON serialization of the tool input, whitespace-exact inside
- * values. Truncation is accepted only where Claude Code really truncates: an elision marker only when some value of
- * the input is over the per-field cap, with non-trivial exact head and tail and a consistent count; a trailing
- * ellipsis only at the old 200-unit cut. Anything else (no input, redacted or unserializable previews, a marker
- * typed by the model into a short command) is compared literally or is no match.
+ * values. A truncated preview (elision marker or old trailing-ellipsis cut), a redacted or unserializable one, or a
+ * missing input is never a match: the request becomes unknown, never allowed.
  */
 export function previewMatches(preview: string, input: unknown): boolean {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
+  if (isTruncated(preview)) return false;
   let json: string;
   try { json = JSON.stringify(input); } catch { return false; }
-  const full = canon(json).out;
-  const markers = [...preview.matchAll(ELISION_G)];
-  if (markers.length > 0 && hasLongValue(input)) {
-    const pieces = preview.split(ELISION);
-    // split() with a capture group interleaves the counts: pieces at even indexes
-    const texts = pieces.filter((_, i) => i % 2 === 0);
-    let inStr = false;
-    const canonical: string[] = [];
-    for (let i = 0; i < texts.length; i++) {
-      if (i > 0 && !inStr) { canonical.length = 0; break; } // a marker outside a string value is not Claude's
-      const c = canon(texts[i]!, i > 0);
-      canonical.push(c.out);
-      inStr = c.inString;
-    }
-    if (canonical.length === texts.length && texts.length >= 2) {
-      const first = canonical[0]!; const last = canonical[canonical.length - 1]!;
-      const kept = canonical.reduce((n, x) => n + cpLen(x), 0);
-      const elided = markers.reduce((n, m) => n + Number(m[1]), 0);
-      const gap = cpLen(full) - kept;
-      const consistent = elided >= 1 && Math.abs(gap - elided) <= Math.max(50, Math.floor(cpLen(full) * 0.05));
-      if (first.length >= 20 && last.length >= 20 && consistent && full.startsWith(first) && full.endsWith(last)) {
-        let pos = first.length;
-        for (const mid of canonical.slice(1, -1)) {
-          const at = full.indexOf(mid, pos);
-          if (at < 0) return false;
-          pos = at + mid.length;
-        }
-        if (pos <= full.length - last.length) return true;
-      }
-    }
-    // not a plausible real elision: fall through and compare the text literally
-  }
-  if (preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview) && !/…\s*$/.test(json)) {
-    const head = canon(preview.replace(/…\s*$/, "")).out;
-    return head.length >= 20 && head.length < full.length && full.startsWith(head);
-  }
   const p = canon(preview).out;
-  return p.length >= 2 && p === full;
+  return p.length >= 2 && p === canon(json).out;
 }
 
 export function createChannel(deps: ChannelDeps) {
@@ -313,6 +271,8 @@ export function createChannel(deps: ChannelDeps) {
     s.active = false;
     s.permissionsOn = false;
     pendingPerms.clear();
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
   }
 
   async function activate(cur: CurrentSession, o: { name?: string; permissions: boolean; saved: PersistedState | null }): Promise<string> {

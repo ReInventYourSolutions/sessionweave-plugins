@@ -22939,10 +22939,9 @@ function parseOwnerCommand(args) {
   if (first === "status") return { action: "status", permissions: true };
   return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
 }
-var ELISION = /⋯\s*(\d+) code points elided\s*⋯/;
-var ELISION_G = /⋯\s*(\d+) code points elided\s*⋯/g;
-var FIELD_CAP = 3500;
+var ELISION = /⋯[^⋯]*elided[^⋯]*⋯/;
 var OLD_CAP = 200;
+var isTruncated = (preview) => ELISION.test(preview) || preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview);
 function canon(text, inString = false) {
   let out = "";
   let inStr = inString;
@@ -22981,61 +22980,18 @@ function canon(text, inString = false) {
   }
   return { out, inString: inStr };
 }
-var cpLen = (x) => [...x].length;
-function hasLongValue(v) {
-  if (typeof v === "string") return cpLen(v) > FIELD_CAP;
-  if (v && typeof v === "object") return Object.values(v).some(hasLongValue);
-  return false;
-}
 function previewMatches(preview, input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return false;
   if (/\[REDACTED\]|\(value unserializable\)/.test(preview)) return false;
+  if (isTruncated(preview)) return false;
   let json;
   try {
     json = JSON.stringify(input);
   } catch {
     return false;
   }
-  const full = canon(json).out;
-  const markers = [...preview.matchAll(ELISION_G)];
-  if (markers.length > 0 && hasLongValue(input)) {
-    const pieces = preview.split(ELISION);
-    const texts = pieces.filter((_, i) => i % 2 === 0);
-    let inStr = false;
-    const canonical = [];
-    for (let i = 0; i < texts.length; i++) {
-      if (i > 0 && !inStr) {
-        canonical.length = 0;
-        break;
-      }
-      const c = canon(texts[i], i > 0);
-      canonical.push(c.out);
-      inStr = c.inString;
-    }
-    if (canonical.length === texts.length && texts.length >= 2) {
-      const first = canonical[0];
-      const last = canonical[canonical.length - 1];
-      const kept = canonical.reduce((n, x) => n + cpLen(x), 0);
-      const elided = markers.reduce((n, m) => n + Number(m[1]), 0);
-      const gap = cpLen(full) - kept;
-      const consistent = elided >= 1 && Math.abs(gap - elided) <= Math.max(50, Math.floor(cpLen(full) * 0.05));
-      if (first.length >= 20 && last.length >= 20 && consistent && full.startsWith(first) && full.endsWith(last)) {
-        let pos = first.length;
-        for (const mid of canonical.slice(1, -1)) {
-          const at = full.indexOf(mid, pos);
-          if (at < 0) return false;
-          pos = at + mid.length;
-        }
-        if (pos <= full.length - last.length) return true;
-      }
-    }
-  }
-  if (preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview) && !/…\s*$/.test(json)) {
-    const head = canon(preview.replace(/…\s*$/, "")).out;
-    return head.length >= 20 && head.length < full.length && full.startsWith(head);
-  }
   const p = canon(preview).out;
-  return p.length >= 2 && p === full;
+  return p.length >= 2 && p === canon(json).out;
 }
 function createChannel(deps) {
   const server = new Server(
@@ -23163,6 +23119,8 @@ ${visible(params.input_preview)}` : "");
     s.active = false;
     s.permissionsOn = false;
     pendingPerms.clear();
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
   }
   async function activate(cur, o) {
     const cfg = deps.loadConfig();
