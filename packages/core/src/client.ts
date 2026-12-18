@@ -49,7 +49,11 @@ export interface ConnectHandlers {
   /** An onMessage / onPermissionAnswer handler threw; the event is still acknowledged. */
   onError?: (err: unknown) => void;
 }
-export interface ReconnectOptions { baseMs?: number; maxMs?: number; graceMs?: number }
+export interface ReconnectOptions {
+  baseMs?: number; maxMs?: number; graceMs?: number;
+  /** Ping interval (default 30 s) and pong deadline (default 10 s); a missed pong is treated as a drop. */
+  pingMs?: number; pongTimeoutMs?: number;
+}
 
 export interface RemoteClientOptions {
   brokerUrl: string;
@@ -63,6 +67,7 @@ export interface RemoteClientOptions {
 }
 
 const RSID_RE = /^rs-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+// The broker only closes with 4410 after accept; the others are kept defensively.
 const FATAL_CLOSE = new Set([4401, 4403, 4404, 4410]);
 const SEEN_MAX = 1000;
 const REFUSALS_BEFORE_EXPIRY = 3;
@@ -80,12 +85,15 @@ export class RemoteClient {
   private lastAckedSeq = 0;
   private seen = new Set<string>();
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private hbTimer: ReturnType<typeof setInterval> | null = null;
+  private gen = 0;
+  private abortPending: ((e: RemoteError) => void) | null = null;
 
   constructor(opts: RemoteClientOptions) {
     this.base = opts.brokerUrl.replace(/\/+$/, "");
     this.accountToken = opts.accountToken;
     this.persist = opts.persist;
-    this.rc = { baseMs: 500, maxMs: 10_000, graceMs: 120_000, ...opts.reconnect };
+    this.rc = { baseMs: 500, maxMs: 10_000, graceMs: 120_000, pingMs: 30_000, pongTimeoutMs: 10_000, ...opts.reconnect };
     this.batcher = new TranscriptBatcher(
       (entries) => this.asPlugin("POST", (id) => `/v1/remote-sessions/${id}/transcript`, { entries }).then(() => undefined),
       opts.transcriptIntervalMs ?? 500,
@@ -107,6 +115,8 @@ export class RemoteClient {
       remoteSessionId: r.remote_session_id, sessionId: r.session_id, participantId: r.participant_id,
       participantToken: r.participant_token, reclaimToken: r.reclaim_token,
     };
+    // Broker seq is per participant and restarts at 1 for a new session.
+    this.lastAckedSeq = 0;
     this.persistNow();
     return { ...this.reg };
   }
@@ -125,21 +135,23 @@ export class RemoteClient {
     const reg = this.need();
     this.close();
     this.closed = false;
+    const gen = ++this.gen;
     return new Promise<void>((resolve, reject) => {
       let first = true;
+      this.abortPending = (e) => { if (first) { first = false; reject(e); } };
       let disconnectedAt = Date.now();
       let attempt = 0;
       let refusals = 0;
       let online = false;
 
       const expire = (why: string) => {
-        if (this.closed) return;
+        if (this.closed || gen !== this.gen) return;
         this.close();
         if (first) { first = false; reject(new RemoteError("remote_session_expired", 0, why)); }
         handlers.onExpired?.();
       };
       const dropped = () => {
-        if (this.closed) return;
+        if (this.closed || gen !== this.gen) return;
         if (online) { online = false; disconnectedAt = Date.now(); handlers.onState?.("reconnecting"); }
         const elapsed = Date.now() - disconnectedAt;
         if (elapsed >= this.rc.graceMs) return expire("the broker's offline grace elapsed");
@@ -148,7 +160,7 @@ export class RemoteClient {
       };
       const open = () => {
         this.retryTimer = null;
-        if (this.closed) return;
+        if (this.closed || gen !== this.gen) return;
         const cur = this.need();
         const url = `${this.base.replace(/^http/, "ws")}/v1/sessions/${encodeURIComponent(cur.sessionId)}` +
           `/participants/me/events?token=${encodeURIComponent(cur.participantToken)}` +
@@ -156,9 +168,15 @@ export class RemoteClient {
         const ws = new WebSocket(url);
         this.ws = ws;
         let settled = false;
+        let hb: ReturnType<typeof setInterval> | null = null;
+        let pongTimer: ReturnType<typeof setTimeout> | null = null;
+        let alive = true;
         const finish = (fatal: boolean, why: string) => {
           if (settled) return;
           settled = true;
+          if (hb) clearInterval(hb);
+          if (pongTimer) clearTimeout(pongTimer);
+          if (this.hbTimer === hb) this.hbTimer = null;
           if (this.ws === ws) this.ws = null;
           if (fatal) expire(why); else dropped();
         };
@@ -166,13 +184,22 @@ export class RemoteClient {
           if (this.closed || this.ws !== ws) return ws.terminate();
           attempt = 0; refusals = 0; online = true;
           handlers.onState?.("online");
+          hb = setInterval(() => {
+            if (!alive) return;
+            alive = false;
+            try { ws.ping(); } catch { /* socket closing */ }
+            pongTimer = setTimeout(() => { if (!alive) ws.terminate(); }, this.rc.pongTimeoutMs);
+          }, this.rc.pingMs);
+          this.hbTimer = hb;
+          ws.on("pong", () => { alive = true; if (pongTimer) clearTimeout(pongTimer); });
           if (first) { first = false; resolve(); }
         });
         ws.on("message", (data) => { void this.onFrame(ws, String(data), onMessage, onPermissionAnswer, handlers); });
         ws.on("unexpected-response", (_req, res) => {
           res.resume();
           // The broker refuses the upgrade with 403 for a revoked/unknown token or a gone session
-          // (and for rate limiting): treat a few consecutive refusals as final.
+          // (it never rate-limits a valid participant token). A few consecutive refusals are final;
+          // the small tolerance rides out a proxy glitch.
           const refused = res.statusCode === 403 || res.statusCode === 404;
           finish(refused && ++refusals >= REFUSALS_BEFORE_EXPIRY, "the broker refuses this participant");
           ws.terminate();
@@ -187,6 +214,10 @@ export class RemoteClient {
   /** Stop the WebSocket and any reconnect timer. Does not end the remote session. */
   close(): void {
     this.closed = true;
+    this.gen++;
+    this.abortPending?.(new RemoteError("remote_session_expired", 0, "connection closed"));
+    this.abortPending = null;
+    if (this.hbTimer) { clearInterval(this.hbTimer); this.hbTimer = null; }
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     const ws = this.ws;
     this.ws = null;

@@ -7,7 +7,7 @@ let b: MockBroker;
 before(async () => { b = new MockBroker(); await b.start(); });
 after(async () => { await b.stop(); });
 const made: RemoteClient[] = [];
-beforeEach(() => { for (const c of made.splice(0)) c.close(); b.calls = []; b.wsUrls = []; b.acks = []; b.failNext = null; b.rejectWs = null; b.dropSockets(); });
+beforeEach(() => { for (const c of made.splice(0)) c.close(); b.calls = []; b.wsUrls = []; b.acks = []; b.failNext = null; b.rejectWs = null; b.mutePongs = false; b.dropSockets(); });
 
 const mk = (extra = {}) => { const c = new RemoteClient({ brokerUrl: b.url, accountToken: "swa_acct", transcriptIntervalMs: 60, ...extra }); made.push(c); return c; };
 const reg = { runtime: "pi" as const, agentLabel: "pi · box", machine: "box", inbound: true, permissions: true };
@@ -180,4 +180,69 @@ test("the token never appears in error messages", async () => {
 
 test("calls before register fail clearly", async () => {
   await assert.rejects(mk().send("@rs-a", "x"), /not registered/);
+});
+
+test("re-register resets last_acked_seq (broker seq restarts per session)", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000 } });
+  await c.register(reg);
+  await c.connect(() => {}, () => {});
+  for (let i = 0; i < 3; i++) b.push("remote.message", { message_id: `s${i}-${Date.now()}`, origin: "cockpit", text: "x" });
+  await wait(() => b.acks.length >= 3);
+  c.close(); b.dropSockets();
+  await c.register(reg);
+  await c.connect(() => {}, () => {});
+  assert.ok(!/last_acked_seq/.test(b.wsUrls.at(-1)!), b.wsUrls.at(-1));
+  b.dropSockets();
+  await wait(() => b.sockets.length === 1);
+  assert.ok(!/last_acked_seq/.test(b.wsUrls.at(-1)!), "still no stale seq after a reconnect");
+});
+
+test("a second connect supersedes the first: one socket, handlers fire once", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000 } });
+  await c.register(reg);
+  const a1: unknown[] = []; const a2: unknown[] = [];
+  const first = c.connect(() => {}, (a) => { a1.push(a); });
+  await first;
+  await c.connect(() => {}, (a) => { a2.push(a); });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(b.sockets.filter((s) => s.readyState === 1).length, 1);
+  b.push("remote.permission_answer", { request_id: "q", decision: "allow" });
+  await wait(() => a2.length === 1);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(a2.length, 1);
+  assert.equal(a1.length, 0);
+  c.close();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(b.sockets.filter((s) => s.readyState === 1).length, 0);
+});
+
+test("a pending first connect is rejected when superseded by close()", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000 } });
+  await c.register(reg);
+  b.rejectWs = 502;
+  const p = c.connect(() => {}, () => {});
+  await new Promise((r) => setTimeout(r, 60));
+  c.close();
+  await assert.rejects(p, (e: unknown) => e instanceof RemoteError && e.code === "remote_session_expired");
+});
+
+test("heartbeat: a connection whose pongs stop is dropped and re-established", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000, pingMs: 50, pongTimeoutMs: 80 } });
+  await c.register(reg);
+  const states: string[] = [];
+  b.mutePongs = true;
+  await c.connect(() => {}, () => {}, { onState: (s) => states.push(s) });
+  await wait(() => states.includes("reconnecting"), 2000);
+  await wait(() => b.wsUrls.length >= 2, 2000);
+  assert.ok(b.wsUrls.length >= 2);
+});
+
+test("heartbeat: a healthy connection is not dropped", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000, pingMs: 40, pongTimeoutMs: 80 } });
+  await c.register(reg);
+  const states: string[] = [];
+  await c.connect(() => {}, () => {}, { onState: (s) => states.push(s) });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.deepEqual(states, ["online"]);
+  assert.equal(b.wsUrls.length, 1);
 });

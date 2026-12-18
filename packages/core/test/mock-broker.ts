@@ -15,6 +15,7 @@ export class MockBroker {
   rsid = "rs-aaaa";
   reclaimToken = "reclaim-1";
   failNext: { status: number; code: string } | null = null;
+  mutePongs = false;
   rejectWs: number | null = null; // HTTP status to refuse the upgrade with
   url = "";
   private seq = 0;
@@ -30,6 +31,7 @@ export class MockBroker {
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         this.sockets.push(ws);
+        if (this.mutePongs) ws.pong = () => {};
         ws.on("message", (d) => {
           try { const m = JSON.parse(String(d)); if (typeof m.ack === "number") this.acks.push(m.ack); } catch { /* ignore */ }
         });

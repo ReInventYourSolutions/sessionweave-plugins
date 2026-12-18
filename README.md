@@ -7,7 +7,7 @@ remote session control: follow and drive the conversation from the Cockpit, and 
 
 ## Packages
 
-- `packages/core` (`@sessionweave/remote-core`): the shared TypeScript client every runtime plugin uses (REST, events WebSocket, transcript batching, injected-text wrappers, state files). Node >= 22. Run `npm ci && npm run lint && npm test`. `npm run build` emits `dist/` (`npm ci` runs it too).
+- `packages/core` (`@sessionweave/remote-core`): the shared TypeScript client every runtime plugin uses (REST, events WebSocket, transcript batching, injected-text wrappers, state files). Node >= 22 (tests use `--experimental-strip-types`, so 22.6+). Run `npm ci && npm run lint && npm test`. `npm run build` emits `dist/` (`npm ci` runs it too).
 
 Plugins for pi, opencode and Claude Code are added next to it.
 
@@ -26,8 +26,10 @@ Plugins for pi, opencode and Claude Code are added next to it.
 
 ## Security notes for plugin authors
 
-- **Injected text.** The body of a Cockpit or peer message is untrusted. The wrappers remove control characters other than newline and tab, and put a backslash before any `[SessionWeave` that starts a body line (after optional blanks), so a body cannot forge a header. Header fields (`from_rsid`, `from_label`) lose control characters and every `[` and `]`.
+- **Injected text.** The body of a Cockpit or peer message is untrusted. The wrappers remove control characters other than newline and tab and all Unicode format characters (zero-width, BOM, bidi controls), and put a backslash in front of any body line that, after NFKC folding, blanks and case folding, starts with `[SessionWeave` (so full-width brackets, NBSP, ZWSP or mixed case cannot forge a header). In the peer header `from_rsid` must be a valid `rs-` id (else `unknown`) and `from_label` is limited to `[A-Za-z0-9 ._·-]`, 80 characters.
 - **No re-posting of injected messages.** The broker writes each delivered message into the transcript itself (role `user`, with its origin). Plugins mirror only the agent's own conversation: prompts the user typed, assistant text and tool summaries. Never post a message you injected, or it shows twice.
 - The account token is never logged and never appears in error messages.
 
 License: Apache-2.0.
+
+`scripts/live-smoke.mjs` is a manual end-to-end check against a real broker in account mode (`SW_URL`, `SW_ACCOUNT_TOKEN`); it is not part of `npm test`. The client sends a WebSocket ping every 30 s and treats a missing pong within 10 s as a dropped connection.
