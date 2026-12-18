@@ -4,3 +4,6 @@ dist/
 *.log
 # the Claude Code plugin ships its bundles: a marketplace install does not build
 !packages/claude-code/dist/
+# pi and opencode load @sessionweave/remote-core from packages/core/dist, and a `pi install git:` runs
+# `npm install --omit=dev` (no tsc): the built output is committed and CI checks it is current
+!packages/core/dist/

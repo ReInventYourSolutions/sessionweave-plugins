@@ -13,7 +13,7 @@
     "build": "npm run build --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
-    "prepare": "npm run build"
+    "check:git-install": "node scripts/check-git-install.mjs"
   },
   "keywords": [
     "pi-package"
