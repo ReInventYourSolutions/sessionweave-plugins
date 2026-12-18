@@ -1,0 +1,183 @@
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { RemoteClient, RemoteError, type InboundMessage } from "../src/client.ts";
+import { MockBroker } from "./mock-broker.ts";
+
+let b: MockBroker;
+before(async () => { b = new MockBroker(); await b.start(); });
+after(async () => { await b.stop(); });
+const made: RemoteClient[] = [];
+beforeEach(() => { for (const c of made.splice(0)) c.close(); b.calls = []; b.wsUrls = []; b.acks = []; b.failNext = null; b.rejectWs = null; b.dropSockets(); });
+
+const mk = (extra = {}) => { const c = new RemoteClient({ brokerUrl: b.url, accountToken: "swa_acct", transcriptIntervalMs: 60, ...extra }); made.push(c); return c; };
+const reg = { runtime: "pi" as const, agentLabel: "pi · box", machine: "box", inbound: true, permissions: true };
+const wait = async (cond: () => boolean, ms = 3000) => {
+  const t0 = Date.now();
+  while (!cond()) { if (Date.now() - t0 > ms) throw new Error("timeout"); await new Promise((r) => setTimeout(r, 10)); }
+};
+
+test("register posts the contract body with the account token and returns the registration", async () => {
+  const c = mk();
+  const r = await c.register({ ...reg, name: "api" });
+  assert.equal(r.remoteSessionId, "rs-api");
+  assert.equal(r.sessionId, "sess-1");
+  assert.equal(r.participantToken, "ptok");
+  assert.equal(c.remoteSessionId, "rs-api");
+  const call = b.callsTo("POST", "/v1/remote-sessions")[0]!;
+  assert.equal(call.auth, "Bearer swa_acct");
+  assert.deepEqual(call.body, { name: "api", runtime: "pi", agent_label: "pi · box", machine: "box", inbound: true, permissions: true });
+});
+
+test("reclaim token is sent and the persist hook sees the id and the fresh reclaim token", async () => {
+  const saved: unknown[] = [];
+  const c = mk({ persist: (s: unknown) => saved.push(s) });
+  const r = await c.register({ ...reg, reclaimToken: "reclaim-1" });
+  assert.equal(b.callsTo("POST", "/v1/remote-sessions")[0]!.body.reclaim_token, "reclaim-1");
+  assert.deepEqual(saved, [{ remote_session_id: r.remoteSessionId, reclaim_token: r.reclaimToken }]);
+});
+
+test("send accepts to with or without @, uses the participant token and from", async () => {
+  const c = mk();
+  await c.register(reg);
+  assert.deepEqual(await c.send("@rs-bbbb", "hi"), { message_id: "msg_1" });
+  await c.send("rs-bbbb", "again");
+  const calls = b.callsTo("POST", "/v1/remote-sessions/rs-bbbb/messages");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]!.auth, "Bearer ptok");
+  assert.deepEqual(calls[0]!.body, { text: "hi", from: b.rsid });
+});
+
+test("send rejects an invalid target without calling the broker", async () => {
+  const c = mk();
+  await c.register(reg);
+  await assert.rejects(c.send("../etc", "x"), (e: unknown) => e instanceof RemoteError && e.code === "remote_session_id_invalid");
+  assert.equal(b.calls.filter((x) => x.path.includes("messages")).length, 0);
+});
+
+for (const [status, code] of [[404, "remote_session_not_found"], [409, "remote_session_unreachable"], [429, "rate_limited"]] as const) {
+  test(`send surfaces ${code} as a typed error`, async () => {
+    const c = mk();
+    await c.register(reg);
+    b.failNext = { status, code };
+    await assert.rejects(c.send("@rs-zzzz", "x"), (e: unknown) =>
+      e instanceof RemoteError && e.code === code && e.status === status && /mock/.test(e.message));
+  });
+}
+
+test("transcript posts are batched, at most one per interval, with participant token", async () => {
+  const c = mk();
+  await c.register(reg);
+  const ps = [];
+  for (let i = 0; i < 6; i++) ps.push(c.postTranscript([{ role: "assistant", text: `m${i}` }]));
+  await Promise.all(ps);
+  const posts = b.callsTo("POST", `/v1/remote-sessions/${b.rsid}/transcript`);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0]!.auth, "Bearer ptok");
+  assert.deepEqual(posts[1]!.body.entries.map((e: any) => e.text), ["m1", "m2", "m3", "m4", "m5"]);
+  assert.equal(typeof posts[0]!.body.entries[0].ts_ms, "number");
+  assert.ok(posts[1]!.at - posts[0]!.at >= 55);
+});
+
+test("connect receives messages and permission answers, acks them, dedupes replays", async () => {
+  const c = mk();
+  const r = await c.register(reg);
+  const msgs: InboundMessage[] = []; const answers: unknown[] = [];
+  await c.connect((m) => { msgs.push(m); }, (a) => { answers.push(a); });
+  assert.match(b.wsUrls[0]!, new RegExp(`^/v1/sessions/${r.sessionId}/participants/me/events\\?token=ptok`));
+  b.push("remote.message", { message_id: "m1", origin: "cockpit", text: "hello" });
+  b.push("remote.message", { message_id: "m1", origin: "cockpit", text: "hello" });
+  b.push("remote.message", { message_id: "m2", origin: "peer", from_rsid: "rs-x", from_label: "L", text: "yo" });
+  b.push("remote.permission_answer", { request_id: "q1", decision: "allow" });
+  await wait(() => answers.length === 1 && msgs.length === 2);
+  assert.deepEqual(msgs.map((m) => m.message_id), ["m1", "m2"]);
+  assert.deepEqual(answers, [{ request_id: "q1", decision: "allow" }]);
+  await wait(() => b.acks.length >= 4);
+  c.close();
+});
+
+test("reconnects with backoff after a drop within the grace, resuming from the last acked seq", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 80, graceMs: 5000 } });
+  await c.register(reg);
+  const msgs: string[] = []; const states: string[] = [];
+  await c.connect((m) => { msgs.push(m.text); }, () => {}, { onState: (s) => states.push(s) });
+  b.push("remote.message", { message_id: "m1", origin: "cockpit", text: "one" });
+  await wait(() => msgs.length === 1 && b.acks.length === 1);
+  b.dropSockets();
+  await wait(() => b.sockets.length === 1);
+  assert.match(b.wsUrls[1]!, new RegExp(`last_acked_seq=${b.acks.at(-1)}$`));
+  b.push("remote.message", { message_id: "m2", origin: "cockpit", text: "two" });
+  await wait(() => msgs.length === 2);
+  assert.deepEqual(states, ["online", "reconnecting", "online"]);
+  c.close();
+});
+
+test("after the grace elapses the client gives up and reports expired", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 300 } });
+  await c.register(reg);
+  let expired = 0;
+  await c.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+  b.rejectWs = 502;
+  b.dropSockets();
+  await wait(() => expired === 1);
+  const attempts = b.wsUrls.length;
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(b.wsUrls.length, attempts, "no more attempts after giving up");
+  assert.ok(attempts >= 3);
+});
+
+test("repeated upgrade refusals (token revoked) expire long before the grace", async () => {
+  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 60_000 } });
+  await c.register(reg);
+  let expired = 0;
+  await c.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+  b.rejectWs = 403;
+  b.dropSockets();
+  await wait(() => expired === 1);
+  assert.ok(b.wsUrls.length === 4, `1 connect + 3 refusals; attempts ${b.wsUrls.length}`);
+});
+
+test("remote.renamed updates the current id (used for from and paths) and the persisted state", async () => {
+  const saved: any[] = [];
+  const c = mk({ persist: (s: unknown) => saved.push(s) });
+  await c.register(reg);
+  await c.connect(() => {}, () => {});
+  b.push("remote.renamed", { remote_session_id: "rs-newname" });
+  await wait(() => c.remoteSessionId === "rs-newname");
+  assert.equal(saved.at(-1).remote_session_id, "rs-newname");
+  assert.equal(saved.at(-1).reclaim_token, saved[0].reclaim_token);
+  await c.send("@rs-q", "x");
+  assert.equal(b.callsTo("POST", "/v1/remote-sessions/rs-q/messages")[0]!.body.from, "rs-newname");
+  await c.postTranscript([{ role: "user", text: "t" }]);
+  assert.equal(b.callsTo("POST", "/v1/remote-sessions/rs-newname/transcript").length, 1);
+  c.close();
+});
+
+test("askPermission, answerPermission(terminal) and end", async () => {
+  const c = mk();
+  await c.register(reg);
+  await c.askPermission({ request_id: "r1", tool: "Bash", summary: "ls" });
+  const ask = b.callsTo("POST", `/v1/remote-sessions/${b.rsid}/permissions`)[0]!;
+  assert.equal(ask.auth, "Bearer ptok");
+  assert.deepEqual(ask.body, { request_id: "r1", tool: "Bash", summary: "ls" });
+  await c.answerPermission("r1", "deny", "terminal");
+  const ans = b.callsTo("POST", `/v1/remote-sessions/${b.rsid}/permissions/r1/answer`)[0]!;
+  assert.deepEqual(ans.body, { decision: "deny", source: "terminal" });
+  b.failNext = { status: 409, code: "permission_answered" };
+  await assert.rejects(c.answerPermission("r1", "allow", "terminal"), (e: unknown) => e instanceof RemoteError && e.code === "permission_answered");
+  await c.connect(() => {}, () => {});
+  await c.postTranscript([{ role: "note", text: "bye" }]);
+  await c.end();
+  assert.equal(b.callsTo("DELETE", `/v1/remote-sessions/${b.rsid}`).length, 1);
+  assert.equal(b.callsTo("DELETE", `/v1/remote-sessions/${b.rsid}`)[0]!.auth, "Bearer ptok");
+  assert.ok(b.callsTo("POST", `/v1/remote-sessions/${b.rsid}/transcript`).length >= 1, "pending transcript flushed before end");
+});
+
+test("the token never appears in error messages", async () => {
+  const c = mk();
+  b.failNext = { status: 401, code: "invalid_account_token" };
+  await assert.rejects(c.register(reg), (e: unknown) => e instanceof RemoteError && !e.message.includes("swa_acct"));
+});
+
+test("calls before register fail clearly", async () => {
+  await assert.rejects(mk().send("@rs-a", "x"), /not registered/);
+});

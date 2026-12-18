@@ -1,0 +1,316 @@
+import WebSocket from "ws";
+import { TranscriptBatcher, type TranscriptEntry } from "./transcript.ts";
+import type { PersistedState } from "./state.ts";
+
+export type Runtime = "claude" | "opencode" | "pi";
+
+/** An error from the broker (or the network), carrying the broker's error code. Never contains tokens. */
+export class RemoteError extends Error {
+  readonly code: string;
+  readonly status: number;
+  constructor(code: string, status: number, message: string) {
+    super(message);
+    this.name = "RemoteError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface RegisterOptions {
+  name?: string;
+  runtime: Runtime;
+  agentLabel: string;
+  machine: string;
+  inbound: boolean;
+  permissions: boolean;
+  reclaimToken?: string;
+}
+export interface Registration {
+  remoteSessionId: string;
+  sessionId: string;
+  participantId: string;
+  participantToken: string;
+  reclaimToken: string;
+}
+export interface InboundMessage {
+  message_id: string;
+  origin: "cockpit" | "peer";
+  from_rsid?: string;
+  from_label?: string;
+  text: string;
+}
+export interface PermissionAnswer { request_id: string; decision: "allow" | "deny" }
+export interface PermissionRequest { request_id: string; tool: string; summary: string }
+export type ConnectionState = "online" | "reconnecting";
+export interface ConnectHandlers {
+  onState?: (state: ConnectionState) => void;
+  /** The remote session is gone for good (grace elapsed or the broker refuses the token). Re-register (reclaim) to continue. */
+  onExpired?: () => void;
+  /** An onMessage / onPermissionAnswer handler threw; the event is still acknowledged. */
+  onError?: (err: unknown) => void;
+}
+export interface ReconnectOptions { baseMs?: number; maxMs?: number; graceMs?: number }
+
+export interface RemoteClientOptions {
+  brokerUrl: string;
+  accountToken: string;
+  /** Called with `{remote_session_id, reclaim_token}` after register and after a rename. */
+  persist?: (state: PersistedState) => void;
+  /** Backoff: base 500 ms doubling to 10 s; gives up after graceMs (default 120 s, the broker grace). */
+  reconnect?: ReconnectOptions;
+  /** Minimum gap between transcript posts (default 500 ms). */
+  transcriptIntervalMs?: number;
+}
+
+const RSID_RE = /^rs-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+const FATAL_CLOSE = new Set([4401, 4403, 4404, 4410]);
+const SEEN_MAX = 1000;
+const REFUSALS_BEFORE_EXPIRY = 3;
+
+export class RemoteClient {
+  private readonly base: string;
+  private readonly accountToken: string;
+  private readonly persist?: (state: PersistedState) => void;
+  private readonly rc: Required<ReconnectOptions>;
+  private reg: Registration | null = null;
+  private readonly batcher: TranscriptBatcher;
+
+  private ws: WebSocket | null = null;
+  private closed = true;
+  private lastAckedSeq = 0;
+  private seen = new Set<string>();
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(opts: RemoteClientOptions) {
+    this.base = opts.brokerUrl.replace(/\/+$/, "");
+    this.accountToken = opts.accountToken;
+    this.persist = opts.persist;
+    this.rc = { baseMs: 500, maxMs: 10_000, graceMs: 120_000, ...opts.reconnect };
+    this.batcher = new TranscriptBatcher(
+      (entries) => this.asPlugin("POST", (id) => `/v1/remote-sessions/${id}/transcript`, { entries }).then(() => undefined),
+      opts.transcriptIntervalMs ?? 500,
+    );
+  }
+
+  /** The current remote session ID (follows renames); null before register. */
+  get remoteSessionId(): string | null { return this.reg?.remoteSessionId ?? null; }
+  get registration(): Registration | null { return this.reg ? { ...this.reg } : null; }
+
+  async register(opts: RegisterOptions): Promise<Registration> {
+    const body: Record<string, unknown> = {
+      name: opts.name, runtime: opts.runtime, agent_label: opts.agentLabel, machine: opts.machine,
+      inbound: opts.inbound, permissions: opts.permissions, reclaim_token: opts.reclaimToken,
+    };
+    for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+    const r = await this.http("POST", "/v1/remote-sessions", this.accountToken, body);
+    this.reg = {
+      remoteSessionId: r.remote_session_id, sessionId: r.session_id, participantId: r.participant_id,
+      participantToken: r.participant_token, reclaimToken: r.reclaim_token,
+    };
+    this.persistNow();
+    return { ...this.reg };
+  }
+
+  /**
+   * Open the events WebSocket and keep it open (reconnect with backoff, staying inside the broker's
+   * offline grace). Resolves at the first successful connection; rejects (RemoteError
+   * `remote_session_expired`) if the session expires before that. Duplicate deliveries (same
+   * message_id, e.g. a replay after reconnect) are suppressed; each event is acked after its handler returns.
+   */
+  connect(
+    onMessage: (msg: InboundMessage) => void | Promise<void>,
+    onPermissionAnswer: (answer: PermissionAnswer) => void | Promise<void>,
+    handlers: ConnectHandlers = {},
+  ): Promise<void> {
+    const reg = this.need();
+    this.close();
+    this.closed = false;
+    return new Promise<void>((resolve, reject) => {
+      let first = true;
+      let disconnectedAt = Date.now();
+      let attempt = 0;
+      let refusals = 0;
+      let online = false;
+
+      const expire = (why: string) => {
+        if (this.closed) return;
+        this.close();
+        if (first) { first = false; reject(new RemoteError("remote_session_expired", 0, why)); }
+        handlers.onExpired?.();
+      };
+      const dropped = () => {
+        if (this.closed) return;
+        if (online) { online = false; disconnectedAt = Date.now(); handlers.onState?.("reconnecting"); }
+        const elapsed = Date.now() - disconnectedAt;
+        if (elapsed >= this.rc.graceMs) return expire("the broker's offline grace elapsed");
+        const delay = Math.min(this.rc.baseMs * 2 ** attempt++, this.rc.maxMs);
+        this.retryTimer = setTimeout(open, Math.min(delay, Math.max(0, this.rc.graceMs - elapsed)));
+      };
+      const open = () => {
+        this.retryTimer = null;
+        if (this.closed) return;
+        const cur = this.need();
+        const url = `${this.base.replace(/^http/, "ws")}/v1/sessions/${encodeURIComponent(cur.sessionId)}` +
+          `/participants/me/events?token=${encodeURIComponent(cur.participantToken)}` +
+          (this.lastAckedSeq > 0 ? `&last_acked_seq=${this.lastAckedSeq}` : "");
+        const ws = new WebSocket(url);
+        this.ws = ws;
+        let settled = false;
+        const finish = (fatal: boolean, why: string) => {
+          if (settled) return;
+          settled = true;
+          if (this.ws === ws) this.ws = null;
+          if (fatal) expire(why); else dropped();
+        };
+        ws.on("open", () => {
+          if (this.closed || this.ws !== ws) return ws.terminate();
+          attempt = 0; refusals = 0; online = true;
+          handlers.onState?.("online");
+          if (first) { first = false; resolve(); }
+        });
+        ws.on("message", (data) => { void this.onFrame(ws, String(data), onMessage, onPermissionAnswer, handlers); });
+        ws.on("unexpected-response", (_req, res) => {
+          res.resume();
+          // The broker refuses the upgrade with 403 for a revoked/unknown token or a gone session
+          // (and for rate limiting): treat a few consecutive refusals as final.
+          const refused = res.statusCode === 403 || res.statusCode === 404;
+          finish(refused && ++refusals >= REFUSALS_BEFORE_EXPIRY, "the broker refuses this participant");
+          ws.terminate();
+        });
+        ws.on("error", () => { /* followed by close; unexpected-response handled above */ });
+        ws.on("close", (code) => finish(FATAL_CLOSE.has(code), "the broker closed the connection permanently"));
+      };
+      open();
+    });
+  }
+
+  /** Stop the WebSocket and any reconnect timer. Does not end the remote session. */
+  close(): void {
+    this.closed = true;
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    const ws = this.ws;
+    this.ws = null;
+    ws?.terminate();
+  }
+
+  /** Queue transcript entries (batched, at most one POST per interval). Resolves when posted. */
+  postTranscript(entries: TranscriptEntry[]): Promise<void> {
+    this.need();
+    return this.batcher.add(entries);
+  }
+
+  /** Peer message to another remote session of the same account. `to` may carry a leading `@`. */
+  async send(to: string, text: string): Promise<{ message_id: string }> {
+    const reg = this.need();
+    const target = to.replace(/^@/, "");
+    if (!RSID_RE.test(target)) {
+      throw new RemoteError("remote_session_id_invalid", 400, `not a valid remote session id: ${JSON.stringify(to.slice(0, 40))}`);
+    }
+    return this.http("POST", `/v1/remote-sessions/${target}/messages`, reg.participantToken, {
+      text, from: reg.remoteSessionId,
+    });
+  }
+
+  async askPermission(req: PermissionRequest): Promise<void> {
+    await this.asPlugin("POST", (id) => `/v1/remote-sessions/${id}/permissions`, {
+      request_id: req.request_id, tool: req.tool, summary: req.summary,
+    });
+  }
+
+  /** The user answered at the terminal. A 409 `permission_answered` means the Cockpit was first. */
+  async answerPermission(requestId: string, decision: "allow" | "deny", source: "terminal"): Promise<void> {
+    await this.asPlugin(
+      "POST", (id) => `/v1/remote-sessions/${id}/permissions/${encodeURIComponent(requestId)}/answer`,
+      { decision, source },
+    );
+  }
+
+  /** Flush the transcript, end the remote session at the broker and stop the connection. */
+  async end(): Promise<void> {
+    const reg = this.reg;
+    try { await this.batcher.flush(); } catch { /* best effort */ }
+    this.close();
+    if (!reg) return;
+    try {
+      await this.http("DELETE", `/v1/remote-sessions/${reg.remoteSessionId}`, reg.participantToken);
+    } catch (e) {
+      if (!(e instanceof RemoteError && e.code === "remote_session_not_found")) throw e;
+    }
+  }
+
+  // ---- internals ----
+
+  private need(): Registration {
+    if (!this.reg) throw new Error("not registered: call register() first");
+    return this.reg;
+  }
+
+  private persistNow(): void {
+    if (this.reg && this.persist) {
+      this.persist({ remote_session_id: this.reg.remoteSessionId, reclaim_token: this.reg.reclaimToken });
+    }
+  }
+
+  private asPlugin(method: string, path: (rsid: string) => string, body?: unknown): Promise<any> {
+    const reg = this.need();
+    return this.http(method, path(reg.remoteSessionId), reg.participantToken, body);
+  }
+
+  private async onFrame(
+    ws: WebSocket, raw: string,
+    onMessage: (m: InboundMessage) => void | Promise<void>,
+    onAnswer: (a: PermissionAnswer) => void | Promise<void>,
+    handlers: ConnectHandlers,
+  ): Promise<void> {
+    let frame: { name?: string; payload?: any; seq?: number };
+    try { frame = JSON.parse(raw); } catch { return; }
+    const p = frame.payload ?? {};
+    try {
+      if (frame.name === "remote.message" && typeof p.message_id === "string") {
+        if (!this.seen.has(p.message_id)) {
+          this.seen.add(p.message_id);
+          if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.values().next().value as string);
+          await onMessage(p as InboundMessage);
+        }
+      } else if (frame.name === "remote.permission_answer") {
+        await onAnswer({ request_id: p.request_id, decision: p.decision });
+      } else if (frame.name === "remote.renamed" && typeof p.remote_session_id === "string" && this.reg) {
+        this.reg.remoteSessionId = p.remote_session_id;
+        this.persistNow();
+      }
+    } catch (e) {
+      handlers.onError?.(e);
+    }
+    if (typeof frame.seq === "number") {
+      if (frame.seq > this.lastAckedSeq) this.lastAckedSeq = frame.seq;
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ack: frame.seq }));
+    }
+  }
+
+  private async http(method: string, path: string, token: string, body?: unknown): Promise<any> {
+    let res: Response;
+    try {
+      res = await fetch(this.base + path, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      throw new RemoteError("network_error", 0, `cannot reach the broker: ${(e as Error).message}`);
+    }
+    const text = await res.text();
+    let json: any;
+    try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
+    if (!res.ok) {
+      const err = json?.error;
+      throw new RemoteError(
+        typeof err?.code === "string" ? err.code : `http_${res.status}`, res.status,
+        typeof err?.message === "string" ? err.message : `broker answered ${res.status}`,
+      );
+    }
+    return json;
+  }
+}
