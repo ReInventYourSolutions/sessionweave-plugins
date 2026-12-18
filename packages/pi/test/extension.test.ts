@@ -517,3 +517,14 @@ test("resume with permissions on, or with an old state file without the flag (de
   await o.pi.emit("session_start", { reason: "resume" }, o.ctx);
   assert.equal(o.clients[0]!.registered[0].permissions, false);
 });
+
+test("a prompt starting with @rs- that is not a valid mention is refused, shown, and never reaches the model", async () => {
+  const { client, pi, ctx } = await start();
+  for (const bad of ["@rs-bbbb", "@rs-BAD_ID rm -rf /", "@rs- hello", "  @rs-bbbb  "]) {
+    const r = await pi.emit("input", { text: bad, source: "interactive" }, ctx);
+    assert.deepEqual(r, { action: "handled" }, bad);
+  }
+  assert.equal(client.sent.length, 0);
+  assert.equal(pi.customMessages.length, 4);
+  assert.match(pi.customMessages[0]!.message.content, /^\[SessionWeave · not sent\]/);
+});

@@ -271,6 +271,11 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     // Messages the extension itself injected (Cockpit / peer) are already in the broker transcript.
     if (event.source === "extension" || injected.delete(event.text)) return undefined;
     const m = parseMention(event.text);
+    if (!m && /^\s*@rs-/i.test(event.text)) {
+      // Fail closed: a malformed mention is never passed on to the model as an instruction.
+      show('[SessionWeave · not sent] A message starting with "@rs-" must look like "@rs-<id> <text>" with a valid remote session ID and some text. Nothing was sent.');
+      return { action: "handled" as const };
+    }
     if (m) {
       try {
         await client.send(m.to, m.text);

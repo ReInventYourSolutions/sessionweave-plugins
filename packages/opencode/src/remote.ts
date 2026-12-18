@@ -98,6 +98,8 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   const sessions = new Map<string, Sess>();
   const starting = new Set<string>();
   const resumeTried = new Set<string>();
+  /** `off` typed while a register call was still running: end that registration when it returns. */
+  const cancelled = new Set<string>();
   const abort = new AbortController();
 
   /**
@@ -168,6 +170,12 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
         name: o.name, runtime: RUNTIME, agentLabel: `opencode · ${basename(ctx.location.directory) || ctx.location.directory}`,
         machine: deps.hostname(), inbound: true, permissions: o.permissions, reclaimToken: o.saved?.reclaim_token,
       });
+      if (cancelled.delete(sessionID)) {
+        // The user typed `off` meanwhile: give the ID back at once, never connect.
+        try { await c.end(); } catch { /* the grace period frees it */ }
+        try { clearState(RUNTIME, sessionID, deps.stateOpts); } catch { /* ignore */ }
+        return;
+      }
       sessions.set(sessionID, s);
       s.active = true;
       // Never awaited: connect settles only on the first open or after the 120 s grace, and nothing else
@@ -187,6 +195,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       }
       show(sessionID, `${msg}. No reply needed.]`, o.wake);
     } catch (e) {
+      cancelled.delete(sessionID);
       deactivate(s);
       sessions.delete(sessionID);
       try { c.close(); } catch { /* ignore */ }
@@ -202,7 +211,10 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
     try { saved = loadState(RUNTIME, sessionID, deps.stateOpts); } catch { /* none */ }
     if (!saved) return;
     starting.add(sessionID);
-    try { await activate(sessionID, { permissions: saved.permissions === true, saved, wake: false }); } finally { starting.delete(sessionID); }
+    // Never rejects: callers run it unawaited (event loop) or inside a hook, where a throw would cancel the prompt.
+    try { await activate(sessionID, { permissions: saved.permissions === true, saved, wake: false }); }
+    catch (e) { show(sessionID, `[SessionWeave · remote control could not resume: ${errText(e)}]`); }
+    finally { starting.delete(sessionID); }
   }
 
   async function endSession(s: Sess, tell: boolean): Promise<void> { // tell: the user typed "off", answer at once
@@ -222,6 +234,12 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
         const existing = sessions.get(sessionID);
         if (tokens[0] === "off" || tokens[0] === "stop") {
           resumeTried.add(sessionID);
+          if (!existing && starting.has(sessionID)) {
+            cancelled.add(sessionID);
+            try { clearState(RUNTIME, sessionID, deps.stateOpts); } catch { /* ignore */ }
+            show(sessionID, "[SessionWeave · remote control turned off. No reply needed.]", true);
+            return;
+          }
           if (existing) await endSession(existing, true); else show(sessionID, "[SessionWeave · remote control is not on. No reply needed.]", true);
           return;
         }
@@ -232,6 +250,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
         if (starting.has(sessionID)) return;
         starting.add(sessionID);
         resumeTried.add(sessionID);
+        cancelled.delete(sessionID);
         try {
           const permissions = !tokens.includes("--no-permissions");
           const name = tokens.find((t) => !t.startsWith("--"));

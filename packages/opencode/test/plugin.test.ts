@@ -496,3 +496,39 @@ test("a connect that never settles does not block the command, mirroring or the 
   await tick();
   assert.deepEqual(s.clients[0]!.transcript, [{ role: "assistant", text: "mirrored" }]);
 });
+
+test("off while a resume register is still running cancels it: answered 'turned off', the registration is ended, never connected, state cleared", async () => {
+  const s = setup();
+  saveState("opencode", S1, { remote_session_id: "rs-keep", reclaim_token: "t", permissions: true }, s.deps.stateOpts);
+  let release!: () => void;
+  const orig = s.deps.createClient;
+  s.deps.createClient = (o: any) => {
+    const c: any = orig(o);
+    const reg = c.register.bind(c);
+    c.register = async (x: any) => { await new Promise<void>((r) => { release = r; }); return reg(x); };
+    return c;
+  };
+  await setupPlugin(s.oc.ctx, s.deps as any);
+  await s.oc.runHook("prompt", hookInput(S1, "hi")); // returns after resumeWaitMs, register still pending
+  await s.oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "off" }, delivery: "queue" });
+  assert.ok(shown(s.oc).some((x) => /turned off/.test(x)));
+  assert.ok(!shown(s.oc).some((x) => /not on/.test(x)));
+  release();
+  await tick(30);
+  const c = s.clients[0]!;
+  assert.equal(c.ended, 1);
+  assert.equal(c.onMessage, undefined, "never connected");
+  assert.equal(loadState("opencode", S1, { home: s.home }), null);
+  const e = await s.oc.runHook("prompt", hookInput(S1, "@rs-bbbb x"));
+  assert.equal(e.prompt.text, "@rs-bbbb x", "remote control stayed off");
+});
+
+test("an unexpected failure while resuming is shown as a note and never throws out of the prompt hook or the event loop", async () => {
+  const s = setup();
+  saveState("opencode", S1, { remote_session_id: "rs-keep", reclaim_token: "t" }, s.deps.stateOpts);
+  s.deps.createClient = () => { throw new Error("boom"); };
+  await setupPlugin(s.oc.ctx, s.deps as any);
+  const e = await s.oc.runHook("prompt", hookInput(S1, "hello"));
+  assert.equal(e.prompt.text, "hello");
+  assert.ok(shown(s.oc).some((x) => /could not resume: boom/.test(x)), shown(s.oc).join("|"));
+});
