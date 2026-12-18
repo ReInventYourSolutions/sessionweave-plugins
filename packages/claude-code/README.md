@@ -17,7 +17,7 @@ Follow a running Claude Code session and drive it from the SessionWeave Cockpit,
 /plugin install sessionweave@sessionweave
 ```
 
-The plugin is self-contained (`dist/channel.cjs` and `dist/hooks.cjs` bundle the core client, `ws` and the MCP SDK), because a marketplace install does not run `npm install`. `dist/` is committed and CI fails if it is out of date. Rebuild with `npm run build --workspace @sessionweave/claude-code`.
+The plugin is self-contained (`dist/channel.cjs` and `dist/hooks.cjs` bundle the core client, `ws` and the MCP SDK), because a marketplace install does not run `npm install`. `dist/` is committed and CI fails if it is out of date. `dist/THIRD_PARTY_NOTICES` carries the full licence text of every bundled third-party package; the build regenerates it from `node_modules`, so it is committed and checked with the bundles. Rebuild with `npm run build --workspace @sessionweave/claude-code`.
 
 ## Start Claude Code with the channel
 

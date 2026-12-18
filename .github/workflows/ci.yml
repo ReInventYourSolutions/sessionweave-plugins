@@ -15,8 +15,10 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build --workspace @sessionweave/claude-code
-      - name: committed Claude Code bundles are current
-        run: git diff --exit-code -- packages/claude-code/dist
+      - name: committed Claude Code bundles and THIRD_PARTY_NOTICES are current
+        run: |
+          git add --intent-to-add packages/claude-code/dist
+          git diff --exit-code -- packages/claude-code/dist
       - run: npm run build --workspace @sessionweave/remote-core
       - name: committed core build (loaded by pi and opencode) is current
         run: git diff --exit-code -- packages/core/dist

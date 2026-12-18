@@ -17007,9 +17007,9 @@ function wrapInbound(msg) {
   if (msg.origin === "cockpit") return wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
   return wrapPeer({ from_rsid: String(msg.from_rsid ?? "unknown"), from_label: msg.from_label, text: msg.text });
 }
-function wrapRemoteSent(sent, opts = {}) {
+function wrapRemoteSent(sent) {
   const rsid = rsidField(sent.to);
-  return `[SessionWeave \xB7 the owner sent this to @${rsid} from this chat \u2014 its reply will arrive as a message from @${rsid}.${opts.noAction ? " This is only a record: no action is needed." : ""}]
+  return `[SessionWeave \xB7 the owner sent this to @${rsid} from this chat \u2014 its reply will arrive as a message from @${rsid}. This is only a record: no action is needed.]
 ` + escapeBody(sent.text);
 }
 function wrapSent(rsid) {
@@ -23079,7 +23079,7 @@ function createChannel(deps) {
     }
   }
   async function onSent(s, sent) {
-    const content = wrapRemoteSent(sent, { noAction: true });
+    const content = wrapRemoteSent(sent);
     const meta = { message_id: String(sent.message_id).replace(/[^\w-]/g, "").slice(0, 64) };
     remember(content);
     try {
