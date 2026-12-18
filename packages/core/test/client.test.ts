@@ -111,11 +111,22 @@ test("reconnects with backoff after a drop within the grace, resuming from the l
   c.close();
 });
 
+test("404 refusals report not_found", async () => {
+  const c = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 60_000 } });
+  await c.register(reg);
+  const reasons: string[] = [];
+  await c.connect(() => {}, () => {}, { onExpired: (r) => reasons.push(r) });
+  b.rejectWs = 404;
+  b.dropSockets();
+  await wait(() => reasons.length === 1);
+  assert.deepEqual(reasons, ["not_found"]);
+});
+
 test("after the grace elapses the client gives up and reports expired", async () => {
   const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 300 } });
   await c.register(reg);
   let expired = 0;
-  await c.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+  await c.connect(() => {}, () => {}, { onExpired: (r) => { expired++; assert.equal(r, "grace_expired"); } });
   b.rejectWs = 502;
   b.dropSockets();
   await wait(() => expired === 1);
@@ -126,13 +137,15 @@ test("after the grace elapses the client gives up and reports expired", async ()
 });
 
 test("repeated upgrade refusals (token revoked) expire long before the grace", async () => {
+  const reasons: string[] = [];
   const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 60_000 } });
   await c.register(reg);
   let expired = 0;
-  await c.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+  assert.equal(await c.connect(() => {}, () => {}, { onExpired: (r) => { expired++; reasons.push(r); } }), "connected");
   b.rejectWs = 403;
   b.dropSockets();
   await wait(() => expired === 1);
+  assert.deepEqual(reasons, ["refused"]);
   assert.ok(b.wsUrls.length === 4, `1 connect + 3 refusals; attempts ${b.wsUrls.length}`);
 });
 
@@ -202,8 +215,8 @@ test("a second connect supersedes the first: one socket, handlers fire once", as
   await c.register(reg);
   const a1: unknown[] = []; const a2: unknown[] = [];
   const first = c.connect(() => {}, (a) => { a1.push(a); });
-  await first;
-  await c.connect(() => {}, (a) => { a2.push(a); });
+  assert.equal(await first, "connected");
+  assert.equal(await c.connect(() => {}, (a) => { a2.push(a); }), "connected");
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(b.sockets.filter((s) => s.readyState === 1).length, 1);
   b.push("remote.permission_answer", { request_id: "q", decision: "allow" });
@@ -216,7 +229,7 @@ test("a second connect supersedes the first: one socket, handlers fire once", as
   assert.equal(b.sockets.filter((s) => s.readyState === 1).length, 0);
 });
 
-test("a pending first connect settles quietly when closed or superseded (no unhandled rejection)", async () => {
+test("connect outcomes: superseded, closed, expired; never an unhandled rejection", async () => {
   const seen: unknown[] = [];
   const onRej = (e: unknown) => { seen.push(e); };
   process.on("unhandledRejection", onRej);
@@ -226,16 +239,25 @@ test("a pending first connect settles quietly when closed or superseded (no unha
     b.rejectWs = 502;
     const p1 = c.connect(() => {}, () => {});   // no catch attached anywhere
     await new Promise((r) => setTimeout(r, 60));
-    void c.connect(() => {}, () => {});           // supersedes p1
+    const p2 = c.connect(() => {}, () => {});   // supersedes p1
     await new Promise((r) => setTimeout(r, 60));
-    c.close();                                    // closes the second pending connect
-    await p1;
-    // expiry before the first open: also no rejection, reported via onExpired
+    c.close();                                  // closes p2
+    assert.equal(await p1, "superseded");
+    assert.equal(await p2, "closed");
+    assert.equal(c.expired, false);
+    assert.equal(c.remoteSessionId, b.rsid);
+    // expiry before the first open
     const c2 = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 80 } });
     await c2.register(reg);
-    let expired = 0;
-    void c2.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
-    await wait(() => expired === 1);
+    const reasons: string[] = [];
+    assert.equal(await c2.connect(() => {}, () => {}, { onExpired: (r) => reasons.push(r) }), "expired");
+    assert.deepEqual(reasons, ["grace_expired"]);
+    assert.equal(c2.expired, true);
+    assert.equal(c2.remoteSessionId, null);
+    assert.ok(c2.registration, "registration (reclaim token) stays readable");
+    await c2.register({ ...reg, reclaimToken: c2.registration!.reclaimToken });
+    assert.equal(c2.expired, false);
+    assert.ok(c2.remoteSessionId);
     await new Promise((r) => setTimeout(r, 100));
   } finally { process.off("unhandledRejection", onRej); }
   assert.deepEqual(seen, []);

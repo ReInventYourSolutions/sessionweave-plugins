@@ -1,10 +1,11 @@
 /**
  * Text injected into the agent's conversation. The broker delivers the raw body; the plugin
  * wraps it here. Escaping scheme (one, documented in the README):
- *  - the body is kept intact except: C0/C1 control characters other than \n and \t are removed,
- *    U+2028/2029 become \n (ZWJ emoji, ZWNJ scripts etc. are untouched);
- *  - detection uses a folded copy of each body line (NFKD, lower case, with format, combining,
- *    space and default-ignorable/filler code points removed). If the folded line contains
+ *  - the body is kept intact except that these are removed: C0/C1 control characters other than
+ *    \n and \t, the Unicode TAG block U+E0000-E007F (hidden ASCII), bidi embeddings/overrides/
+ *    isolates U+202A-202E and U+2066-2069, interlinear annotation U+FFF9-FFFB; U+2028/2029 become
+ *    \n. ZWJ, ZWNJ and variation selectors are kept (emoji sequences, Persian, ...);
+ *  - detection uses a folded copy of each body line (see fold()). If the folded line contains
  *    `[sessionweave` ANYWHERE, the line is escaped by prefixing it with a backslash;
  *  - header fields: from_rsid must be a valid remote session id (else `unknown`); from_label is
  *    restricted to [A-Za-z0-9 ._·-] (anything else becomes `_`), at most 80 characters.
@@ -17,20 +18,52 @@ function stripControl(s: string): string {
   return s
     .replace(/[\u2028\u2029]/g, "\n")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/g, "")
+    .replace(/[\u{E0000}-\u{E007F}]/gu, "");
 }
 
-const INVISIBLE = /[\p{Cf}\p{M}\p{Zs}\s\p{Default_Ignorable_Code_Point}\u3164\u115f\u1160\uffa0\u2800\u180e\u034f]/gu;
+const INVISIBLE = /[\p{Cf}\p{M}\p{Zs}\s\p{Default_Ignorable_Code_Point}\u3164\u115f\u1160\uffa0\u2800\u180e\u034f\ufffc\ufffd\p{Cs}]/gu;
 
-/** Folded form used only to detect marker look-alikes. */
+/**
+ * Compact confusable map (NOT a full UTS#39 skeleton): visible look-alikes of the letters
+ * s e i o n w a v and of "[", applied after NFKD + lower-casing. Cyrillic, Greek, a few others.
+ */
+const CONFUSABLE: Record<string, string> = {
+  "\u0455": "s", "\u0435": "e", "\u0456": "i", "\u0457": "i", "\u043e": "o", "\u0430": "a", "\u0461": "w",
+  "\u0475": "v", "\u0578": "n", "\u057c": "n", "\u043f": "n",
+  "\u03bf": "o", "\u03bd": "v", "\u03b9": "i", "\u03b1": "a", "\u03c3": "o", "\u03c9": "w", "\u03b5": "e", "\u03c2": "s",
+  "\u0131": "i", "\u0269": "i", "\u026a": "i", "\u1d00": "a", "\u1d07": "e", "\u1d0f": "o", "\u1d21": "w", "\u0299": "b",
+  "\u2f01": "i", "\u4e28": "i", "\u051d": "w", "\u0251": "a",
+  "\u3010": "[", "\u3014": "[", "\u3016": "[", "\u3018": "[", "\u301a": "[", "\uff3b": "[", "\u27e6": "[", "\u2987": "[",
+  "\u298b": "[", "\u298d": "[", "\u298f": "[", "\u2045": "[", "\ufe47": "[", "\u2308": "[", "\u230a": "[", "\u27ea": "[",
+  "\u2329": "[", "\u3008": "[", "\u300a": "[", "\u300c": "[", "\u300e": "[", "\u2997": "[", "\ufe5d": "[",
+};
+
+function mapChars(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    const cp = ch.codePointAt(0)!;
+    // TAG characters carry hidden ASCII: read them as the ASCII they spell.
+    if (cp >= 0xe0020 && cp <= 0xe007e) out += String.fromCharCode(cp - 0xe0000);
+    else out += CONFUSABLE[ch] ?? ch;
+  }
+  return out;
+}
+
+/** Folded form used only to detect marker look-alikes; never delivered. */
 export function fold(line: string): string {
-  return line.normalize("NFKD").toLowerCase().replace(INVISIBLE, "").normalize("NFKD").replace(INVISIBLE, "");
+  const once = (x: string) => mapChars(x.normalize("NFKD").toLowerCase()).replace(INVISIBLE, "");
+  return once(once(line.replace(/[\u{E0000}-\u{E001F}\u{E007F}]/gu, "")));
 }
 
 export function escapeBody(text: string): string {
-  return stripControl(String(text))
-    .split("\n")
-    .map((line) => (fold(line).includes("[sessionweave") ? `\\${line}` : line))
+  // Detection runs on the raw (pre-strip) line so tag-spelled markers are seen; delivery uses the stripped line.
+  const raw = String(text).replace(/[\u2028\u2029]/g, "\n").split("\n");
+  return raw
+    .map((line) => {
+      const clean = stripControl(line);
+      return fold(line).includes("[sessionweave") || fold(clean).includes("[sessionweave") ? `\\${clean}` : clean;
+    })
     .join("\n");
 }
 
