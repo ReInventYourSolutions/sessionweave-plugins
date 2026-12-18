@@ -61,7 +61,10 @@ function toolSummary(name: string, input: Record<string, unknown> | undefined): 
 }
 
 const INVISIBLE = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/u;
-const NON_ASCII_SPACE = /\p{Zs}/u;
+const ANY_SEPARATOR = /\p{Z}/u; // Zs, Zl (U+2028), Zp (U+2029)
+const MARK = /\p{M}/u;
+/** At most this many combining marks stay raw after a base character; more could overlay or hide text. */
+const MAX_MARKS = 2;
 const FILLERS = new Set([0x3164, 0xffa0, 0x115f, 0x1160, 0x2800]);
 const esc = (c: number) =>
   c < 0x100 ? `\\x${c.toString(16).padStart(2, "0")}` : c > 0xffff ? `\\u{${c.toString(16)}}` : `\\u${c.toString(16).padStart(4, "0")}`;
@@ -73,12 +76,15 @@ const esc = (c: number) =>
  */
 export function visible(text: string): string {
   let out = "";
+  let marks = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
+    const isMark = MARK.test(ch);
+    marks = isMark ? marks + 1 : 0;
     if (ch === "\n") out += "⏎";
     else if (ch === "\\") out += "\\\\";
     else if (c === 0x23ce) out += "\\u23ce";
-    else if (INVISIBLE.test(ch) || (c !== 0x20 && NON_ASCII_SPACE.test(ch)) || FILLERS.has(c)) out += esc(c);
+    else if (INVISIBLE.test(ch) || (c !== 0x20 && ANY_SEPARATOR.test(ch)) || FILLERS.has(c) || (isMark && marks > MAX_MARKS)) out += esc(c);
     else out += ch;
   }
   return out;

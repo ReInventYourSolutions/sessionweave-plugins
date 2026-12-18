@@ -512,3 +512,12 @@ test("terminal answered first while the ask was pending, then the broker says 40
   assert.match(note, /answered deny for bash.*terminal's allow was applied/);
   assert.equal(pi.customMessages.at(-1)!.options.triggerTurn, false);
 });
+
+test("visible: line/paragraph separators and long combining runs are escaped, ordinary accents stay", () => {
+  assert.equal(visible("a\u2028b"), "a\\u2028b");
+  assert.equal(visible("a\u2029b"), "a\\u2029b");
+  const zalgo = "e" + "\u0301\u0302\u0303\u0304\u0305";
+  assert.equal(visible(zalgo), "e\u0301\u0302\\u0303\\u0304\\u0305");
+  assert.equal(visible("cafe\u0301 naïve Ångström ñ \u0915\u094d\u0937"), "cafe\u0301 naïve Ångström ñ \u0915\u094d\u0937");
+  assert.equal(visible("e\u0301x\u0301\u0302"), "e\u0301x\u0301\u0302", "the count restarts after a base character");
+});
