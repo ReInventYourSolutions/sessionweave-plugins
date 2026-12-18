@@ -20,6 +20,7 @@ export class FakeClient {
   rsid = "rs-aaaa";
   sendError: RemoteError | null = null;
   askError: Error | null = null;
+  answerError: Error | null = null;
   registerError: Error | null = null;
   onMessage!: (m: InboundMessage) => void | Promise<void>;
   onAnswer!: (a: PermissionAnswer) => void | Promise<void>;
@@ -40,7 +41,7 @@ export class FakeClient {
     return { message_id: "m1" };
   }
   async askPermission(r: any) { this.asked.push(r); if (this.askError) throw this.askError; }
-  async answerPermission(id: string, decision: string, source: string) { this.answered.push({ id, decision, source }); }
+  async answerPermission(id: string, decision: string, source: string) { if (this.answerError) throw this.answerError; this.answered.push({ id, decision, source }); }
   async end() { this.ended++; }
   close() { this.closed++; }
 }
@@ -54,6 +55,7 @@ export interface Opts {
   channels?: boolean;
   current?: Partial<CurrentSession> | null;
   nonce?: number;
+  now?: () => number;
 }
 
 export async function setup(o: Opts = {}) {
@@ -72,6 +74,7 @@ export async function setup(o: Opts = {}) {
     readCurrent: () => current,
     sessionWaitMs: 50,
     log: (m) => logs.push(m),
+    ...(o.now ? { now: o.now } : {}),
   };
   const ch = createChannel(deps);
   const client = new Client({ name: "claude-code-fake", version: "0" }, { capabilities: {} });

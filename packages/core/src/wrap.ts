@@ -103,4 +103,9 @@ export function wrapSent(rsid: string): string {
   return `[SessionWeave · sent to @${rsidField(rsid)}]`;
 }
 
+/** True for a well-formed remote session ID (`rs-…`, lower case). Use before putting an ID into model-visible attributes. */
+export function isRemoteSessionId(s: unknown): s is string {
+  return typeof s === "string" && RSID_RE.test(s);
+}
+
 export { MARKER };

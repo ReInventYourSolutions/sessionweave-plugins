@@ -9,7 +9,7 @@ export interface HookDeps {
 }
 
 const MIRROR_TIMEOUT_MS = 2000;
-const PROMPT_TIMEOUT_MS = 18_000; // a typed @-mention waits for the broker (core request timeout 15 s)
+const SEND_TIMEOUT_MS = 18_000; // a typed @-mention waits for the broker (core request timeout 15 s)
 
 const oneLine = (s: string, max: number) => {
   const t = s.replace(/\s+/g, " ").trim();
@@ -65,15 +65,19 @@ export async function handleHook(p: any, deps: HookDeps): Promise<object | null>
       }
       case "UserPromptSubmit": {
         if (typeof p.prompt !== "string") return null;
-        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, PROMPT_TIMEOUT_MS);
+        // Only a real send may take long; every other prompt must not wait on a stuck server.
+        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, /^\s*@rs-/i.test(p.prompt) ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
         return r?.action === "block" ? { decision: "block", reason: r.reason } : null;
       }
       case "PostToolUse":
-        await deps.call({ op: "mirror", session_id: sid, entries: [toolEntry(p)] }, MIRROR_TIMEOUT_MS);
+        await deps.call({
+          op: "mirror", session_id: sid, entries: [toolEntry(p)],
+          ...(typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input } } : {}),
+        }, MIRROR_TIMEOUT_MS);
         return null;
       case "Stop": {
         const text = typeof p.last_assistant_message === "string" ? p.last_assistant_message.trim() : "";
-        if (text) await deps.call({ op: "mirror", session_id: sid, entries: [{ role: "assistant", text }] }, MIRROR_TIMEOUT_MS);
+        await deps.call({ op: "mirror", session_id: sid, entries: text ? [{ role: "assistant", text }] : [], turn_end: true }, MIRROR_TIMEOUT_MS);
         return null;
       }
     }

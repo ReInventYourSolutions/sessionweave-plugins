@@ -49,6 +49,7 @@ test("PostToolUse mirrors a one-line tool summary", async () => {
   const req: any = calls[0]!.req;
   assert.equal(req.op, "mirror");
   assert.equal(req.entries[0].role, "tool");
+  assert.deepEqual(req.tool, { name: "Bash", input: { command: "ls -la\necho  hi" } });
   assert.match(req.entries[0].text, /^Bash ls -la echo hi → /);
   assert.ok(!req.entries[0].text.includes("\n"));
 });
@@ -63,10 +64,9 @@ test("toolEntry caps long inputs and results and handles missing fields", () => 
 test("Stop mirrors the assistant's final text; empty text is skipped", async () => {
   const { calls, deps } = mk();
   await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "All done." }, deps);
-  assert.deepEqual(calls[0]!.req, { op: "mirror", session_id: "sess-9", entries: [{ role: "assistant", text: "All done." }] });
+  assert.deepEqual(calls[0]!.req, { op: "mirror", session_id: "sess-9", entries: [{ role: "assistant", text: "All done." }], turn_end: true });
   await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "  " }, deps);
-  await handleHook({ ...base, hook_event_name: "Stop" }, deps);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[1]!.req, { op: "mirror", session_id: "sess-9", entries: [], turn_end: true }, "still tells the server the turn ended");
 });
 
 test("unknown events and garbage payloads are ignored", async () => {
@@ -81,6 +81,8 @@ test("mirror hooks use a short timeout, the prompt hook a long one", async () =>
   const { calls, deps } = mk();
   await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "x" }, deps);
   await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "x" }, deps);
+  await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: " @rs-abcd hi" }, deps);
   assert.ok(calls[0]!.timeoutMs <= 3000);
-  assert.ok(calls[1]!.timeoutMs >= 10000);
+  assert.ok(calls[1]!.timeoutMs <= 3000, "an ordinary prompt never waits long on the server");
+  assert.ok(calls[2]!.timeoutMs >= 10000, "a send may wait for the broker");
 });

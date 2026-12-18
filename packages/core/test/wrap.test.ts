@@ -133,3 +133,9 @@ test("delivered text is left intact: ZWJ emoji and ZWNJ words survive", () => {
 test("normal text with brackets is untouched", () => {
   assert.equal(wrapCockpit("see [docs] and [Session] [Weave]"), "[SessionWeave · from the Cockpit] see [docs] and [Session] [Weave]");
 });
+
+test("isRemoteSessionId accepts only well-formed rs ids", async () => {
+  const { isRemoteSessionId } = await import("../src/wrap.ts");
+  for (const ok of ["rs-ab12", "rs-a", "rs-my-name"]) assert.equal(isRemoteSessionId(ok), true, ok);
+  for (const bad of ["ab12", "rs-", "rs-A", 'rs-x" y="1', "rs-a-", "@rs-ab12", 5, null]) assert.equal(isRemoteSessionId(bad), false, String(bad));
+});

@@ -67,6 +67,9 @@ assert.deepEqual(caps.experimental["claude/channel/permission"], {});
 step(`channel server up, negotiated protocol, capabilities declared, tools: ${(await c.listTools()).tools.map((t) => t.name).join(",")}`);
 
 let out = await callText(c, "remote_control", { action: "on", name: "smoke-cc" });
+assert.match(out, /Refused/, "unarmed on is refused");
+await hook({ hook_event_name: "UserPromptSubmit", prompt: "/sessionweave:remote-session-control smoke-cc" });
+out = await callText(c, "remote_control", { action: "on" });
 assert.match(out, /rs-smoke-cc/); assert.ok(!out.includes("--resume"));
 let list = (await rest("GET", "/v1/me/remote-sessions")).json.remote_sessions;
 const mine = list.find((e) => e.remote_session_id === "rs-smoke-cc");
@@ -129,6 +132,17 @@ await wait(() => verdicts.length === 1, "verdict");
 assert.deepEqual(verdicts[0], { request_id: "abcde", behavior: "allow" });
 step("permission_request asked in the Cockpit; Cockpit answer sent back as notifications/claude/channel/permission");
 
+// answered at the terminal: PostToolUse of the same tool tells the broker, so the Cockpit's later answer gets 409
+await c.notification({ method: "notifications/claude/channel/permission_request", params: { request_id: "fghij", tool_name: "Bash", description: "Run shell command", input_preview: '{"command":"echo terminal"}' } });
+for (let i = 0; i < 100; i++) { perms = (await rest("GET", "/v1/remote-sessions/rs-smoke-cc/permissions?state=pending")).json.permissions; if (perms.length) break; await new Promise((r) => setTimeout(r, 50)); }
+assert.equal(perms[0].request_id, "fghij");
+await hook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "echo terminal" }, tool_response: { stdout: "terminal" }, tool_use_id: "t2" });
+for (let i = 0; i < 100; i++) { perms = (await rest("GET", "/v1/remote-sessions/rs-smoke-cc/permissions?state=pending")).json.permissions; if (!perms.length) break; await new Promise((r) => setTimeout(r, 50)); }
+assert.equal(perms.length, 0);
+r = await rest("POST", "/v1/remote-sessions/rs-smoke-cc/permissions/fghij/answer", { decision: "deny", source: "cockpit" });
+assert.equal(r.status, 409);
+step("terminal answer inferred from PostToolUse and reported; the Cockpit's later answer got 409");
+
 // resume: the process dies without ending the remote session; a new server for the resumed session reclaims the same id
 await c.close();
 await new Promise((r) => setTimeout(r, 300));
@@ -139,6 +153,8 @@ for (let i = 0; i < 100; i++) { st = await callText(c, "remote_control", { actio
 assert.match(st, /@rs-smoke-cc; inbound on; permission relay on/, st);
 step("SessionStart(source=resume) reclaimed the same rs ID with inbound and permissions restored from saved state");
 
+assert.match(await callText(c, "remote_control", { action: "off" }), /Refused/, "unarmed off is refused");
+await hook({ hook_event_name: "UserPromptSubmit", prompt: "/remote-session-control off" });
 out = await callText(c, "remote_control", { action: "off" });
 assert.match(out, /off/);
 list = (await rest("GET", "/v1/me/remote-sessions")).json.remote_sessions;

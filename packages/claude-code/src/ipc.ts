@@ -5,7 +5,13 @@ import { connect, createServer, type Server } from "node:net";
 export type HookRequest =
   | { op: "session_start"; session_id: string; source?: string }
   | { op: "prompt"; session_id: string; prompt: string }
-  | { op: "mirror"; session_id: string; entries: { role: "user" | "assistant" | "tool" | "note"; text: string }[] };
+  | {
+    op: "mirror"; session_id: string; entries: { role: "user" | "assistant" | "tool" | "note"; text: string }[];
+    /** PostToolUse: the tool that just ran (lets the server infer a terminal permission answer). */
+    tool?: { name: string; input?: unknown };
+    /** Stop: the turn is over, so no permission dialog of it is still open. */
+    turn_end?: boolean;
+  };
 export type HookReply = { action: "pass" } | { action: "block"; reason: string };
 
 const MAX_BYTES = 2_000_000;

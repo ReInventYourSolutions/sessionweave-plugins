@@ -105,7 +105,7 @@ function ipcCall(path, req, timeoutMs) {
 
 // src/hooks.ts
 var MIRROR_TIMEOUT_MS = 2e3;
-var PROMPT_TIMEOUT_MS = 18e3;
+var SEND_TIMEOUT_MS = 18e3;
 var oneLine = (s, max) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}\u2026` : t;
@@ -159,15 +159,20 @@ async function handleHook(p, deps) {
       }
       case "UserPromptSubmit": {
         if (typeof p.prompt !== "string") return null;
-        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, PROMPT_TIMEOUT_MS);
+        const r = await deps.call({ op: "prompt", session_id: sid, prompt: p.prompt }, /^\s*@rs-/i.test(p.prompt) ? SEND_TIMEOUT_MS : MIRROR_TIMEOUT_MS);
         return r?.action === "block" ? { decision: "block", reason: r.reason } : null;
       }
       case "PostToolUse":
-        await deps.call({ op: "mirror", session_id: sid, entries: [toolEntry(p)] }, MIRROR_TIMEOUT_MS);
+        await deps.call({
+          op: "mirror",
+          session_id: sid,
+          entries: [toolEntry(p)],
+          ...typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input } } : {}
+        }, MIRROR_TIMEOUT_MS);
         return null;
       case "Stop": {
         const text = typeof p.last_assistant_message === "string" ? p.last_assistant_message.trim() : "";
-        if (text) await deps.call({ op: "mirror", session_id: sid, entries: [{ role: "assistant", text }] }, MIRROR_TIMEOUT_MS);
+        await deps.call({ op: "mirror", session_id: sid, entries: text ? [{ role: "assistant", text }] : [], turn_end: true }, MIRROR_TIMEOUT_MS);
         return null;
       }
     }
