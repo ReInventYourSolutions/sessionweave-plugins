@@ -11,7 +11,7 @@ remote session control: follow and drive the conversation from the Cockpit, and 
 
 - `packages/pi` (`@sessionweave/pi`): the pi extension. See its README for install, resume and the permissions policy. The repo root also carries the `pi` manifest, so `pi install git:github.com/ReInventYourSolutions/sessionweave-plugins` works.
 
-Plugins for opencode and Claude Code are added next to them.
+- `packages/claude-code` (`@sessionweave/claude-code`): the Claude Code plugin (channel MCP server plus hooks). The repo root is also a Claude Code marketplace named `sessionweave`: `/plugin marketplace add ReInventYourSolutions/sessionweave-plugins`, then `/plugin install sessionweave@sessionweave`. See its README.
 
 ## Core API
 

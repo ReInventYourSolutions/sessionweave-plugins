@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { handleHook, toolEntry, type HookDeps } from "../src/hooks.ts";
+import { readCurrent, claudeDir } from "../src/paths.ts";
+import type { HookReply, HookRequest } from "../src/ipc.ts";
+
+function mk(reply: HookReply | null = { action: "pass" }) {
+  const home = mkdtempSync(join(tmpdir(), "swch-"));
+  const calls: { req: HookRequest; timeoutMs: number }[] = [];
+  const deps: HookDeps = {
+    paths: { home }, claudePid: () => 777,
+    call: async (req, timeoutMs) => { calls.push({ req, timeoutMs }); return reply; },
+  };
+  return { home, calls, deps };
+}
+const base = { session_id: "sess-9", transcript_path: "/tmp/t.jsonl", cwd: "/work", permission_mode: "default" };
+
+test("SessionStart writes current-<claude pid>.json (0600, dir 0700) and tells the server", async () => {
+  const { home, calls, deps } = mk();
+  const out = await handleHook({ ...base, hook_event_name: "SessionStart", source: "resume", model: "m" }, deps);
+  assert.equal(out, null);
+  const file = join(claudeDir({ home }), "current-777.json");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(statSync(claudeDir({ home })).mode & 0o777, 0o700);
+  assert.deepEqual(readCurrent(777, { home }), { session_id: "sess-9", transcript_path: "/tmp/t.jsonl", cwd: "/work", source: "resume", claude_pid: 777 });
+  assert.deepEqual(calls[0]!.req, { op: "session_start", session_id: "sess-9", source: "resume" });
+});
+
+test("UserPromptSubmit: a pass reply prints nothing, a block reply blocks the prompt with the reason", async () => {
+  const a = mk({ action: "pass" });
+  assert.equal(await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "hello" }, a.deps), null);
+  assert.deepEqual(a.calls[0]!.req, { op: "prompt", session_id: "sess-9", prompt: "hello" });
+  const b = mk({ action: "block", reason: "[SessionWeave · sent to @rs-x]" });
+  assert.deepEqual(await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "@rs-x hi" }, b.deps),
+    { decision: "block", reason: "[SessionWeave · sent to @rs-x]" });
+});
+
+test("UserPromptSubmit with no reachable server passes the prompt through", async () => {
+  const { deps } = mk(null);
+  assert.equal(await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "@rs-x hi" }, deps), null);
+});
+
+test("PostToolUse mirrors a one-line tool summary", async () => {
+  const { calls, deps } = mk();
+  await handleHook({ ...base, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls -la\necho  hi" }, tool_response: { stdout: "a\nb", stderr: "" }, tool_use_id: "t1" }, deps);
+  const req: any = calls[0]!.req;
+  assert.equal(req.op, "mirror");
+  assert.equal(req.entries[0].role, "tool");
+  assert.match(req.entries[0].text, /^Bash ls -la echo hi → /);
+  assert.ok(!req.entries[0].text.includes("\n"));
+});
+
+test("toolEntry caps long inputs and results and handles missing fields", () => {
+  const e = toolEntry({ tool_name: "Write", tool_input: { file_path: "/x/" + "y".repeat(500) }, tool_response: "z".repeat(1000) });
+  assert.ok(e.text.length < 500);
+  assert.match(toolEntry({ tool_name: "T" }).text, /^T/);
+  assert.match(toolEntry({ tool_name: "Odd", tool_input: { a: 1 } }).text, /\{"a":1\}/);
+});
+
+test("Stop mirrors the assistant's final text; empty text is skipped", async () => {
+  const { calls, deps } = mk();
+  await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "All done." }, deps);
+  assert.deepEqual(calls[0]!.req, { op: "mirror", session_id: "sess-9", entries: [{ role: "assistant", text: "All done." }] });
+  await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "  " }, deps);
+  await handleHook({ ...base, hook_event_name: "Stop" }, deps);
+  assert.equal(calls.length, 1);
+});
+
+test("unknown events and garbage payloads are ignored", async () => {
+  const { calls, deps } = mk();
+  assert.equal(await handleHook({ hook_event_name: "Nope" }, deps), null);
+  assert.equal(await handleHook(null as any, deps), null);
+  assert.equal(await handleHook({ hook_event_name: "UserPromptSubmit" }, deps), null);
+  assert.equal(calls.length, 0);
+});
+
+test("mirror hooks use a short timeout, the prompt hook a long one", async () => {
+  const { calls, deps } = mk();
+  await handleHook({ ...base, hook_event_name: "Stop", last_assistant_message: "x" }, deps);
+  await handleHook({ ...base, hook_event_name: "UserPromptSubmit", prompt: "x" }, deps);
+  assert.ok(calls[0]!.timeoutMs <= 3000);
+  assert.ok(calls[1]!.timeoutMs >= 10000);
+});

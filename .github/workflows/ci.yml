@@ -14,3 +14,6 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - run: npm run build --workspace @sessionweave/claude-code
+      - name: committed Claude Code bundles are current
+        run: git diff --exit-code -- packages/claude-code/dist

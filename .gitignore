@@ -2,3 +2,5 @@ node_modules/
 dist/
 .superpowers/
 *.log
+# the Claude Code plugin ships its bundles: a marketplace install does not build
+!packages/claude-code/dist/

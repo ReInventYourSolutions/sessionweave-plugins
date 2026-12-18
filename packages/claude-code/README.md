@@ -1,0 +1,73 @@
+# SessionWeave plugin for Claude Code
+
+Follow a running Claude Code session and drive it from the SessionWeave Cockpit, and exchange `@rs-…` messages with other remote sessions of the same account. The plugin is a **channel** MCP server plus hooks, built on `@sessionweave/remote-core`. It ships through the `sessionweave` marketplace in this repository (the repo root is the marketplace).
+
+## Requirements
+
+- Claude Code 2.1.234 or later (permission relay needs it; the channels contract is a research preview and may change).
+- Login with claude.ai or a Console API key. Bedrock, Vertex and Foundry do not support channels.
+- Team and Enterprise organizations: an Owner must set `channelsEnabled: true`. Pro and Max need nothing.
+- Node >= 22 on the machine (the plugin runs as `node`).
+- A SessionWeave account token. Put `SW_URL` and `SW_ACCOUNT_TOKEN` in the environment of `claude`, or write `~/.sessionweave/remote/config.json` (`{"broker_url": "...", "account_token": "..."}`, mode 0600). The token is never logged.
+
+## Install
+
+```text
+/plugin marketplace add ReInventYourSolutions/sessionweave-plugins
+/plugin install sessionweave@sessionweave
+```
+
+The plugin is self-contained (`dist/channel.cjs` and `dist/hooks.cjs` bundle the core client, `ws` and the MCP SDK), because a marketplace install does not run `npm install`. `dist/` is committed and CI fails if it is out of date. Rebuild with `npm run build --workspace @sessionweave/claude-code`.
+
+## Start Claude Code with the channel
+
+A custom channel is not on Anthropic's allowlist, so Claude Code must be started with the development flag (interactive sessions only; it asks for a confirmation at every launch and is ignored with `-p` or the Agent SDK):
+
+```bash
+claude --dangerously-load-development-channels plugin:sessionweave@sessionweave
+```
+
+If your organization lists the plugin in `allowedChannelPlugins` (managed settings) use `--channels plugin:sessionweave@sessionweave` instead.
+
+## Use
+
+- `/sessionweave:remote-session-control [name]` turns remote control on for this session (ID `rs-<name>`, or `rs-` plus 4 hex characters), `... off` ends it, `... status` shows it. The command asks Claude to call the plugin's `remote_control` tool (a command file cannot run code), so it costs one short model turn. Claude Code namespaces plugin commands; whether the bare `/remote-session-control` also resolves was not verified.
+- The answer names the remote session ID, says whether inbound works, and, when the session was **not** started with the channel flag, prints the exact command:
+
+  ```bash
+  claude --resume <session_id> --dangerously-load-development-channels plugin:sessionweave@sessionweave
+  ```
+
+- Messages from the Cockpit or a peer reach the model as `<channel source="sessionweave" origin="cockpit|peer" ...>` events with the text `[SessionWeave · from the Cockpit] ...` or `[SessionWeave · message from @rs-… ...]`. An idle Claude starts a turn; a busy one gets them together on its next turn.
+- Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. The prompt hook sends it and blocks the prompt, so the model never sees your text; Claude Code shows `[SessionWeave · sent to @rs-<id>]` (or the broker error: not found, unreachable, rate limited). A prompt starting with `@rs-` that is not a valid `@rs-<id> <text>` is refused the same way. `me@rs-host.com` is an ordinary prompt.
+- The model answers a peer with the `remote_send` tool (`to="@rs-<id>"`).
+- Typed prompts, the assistant's final text of each turn and tool summaries are mirrored to the Cockpit. Messages the server pushed are never mirrored again (the broker writes them into the transcript when it delivers them).
+
+## Outbound-only fallback
+
+Claude Code gives a channel server no signal that it was registered as a channel (events sent to an unregistered channel are dropped silently). The server therefore reads the launch flags of the `claude` process (`/proc/<pid>/cmdline`, else `ps`). If no `--channels` / `--dangerously-load-development-channels` flag names `plugin:sessionweave@...`, it logs that on stderr and registers with `inbound:false`: the Cockpit follows the conversation, the broker answers a message to it with 409 `remote_session_unreachable`, and permission relay is off. `SW_CLAUDE_CHANNELS=1|0` overrides the detection. Detection cannot see an organization policy (`channelsEnabled`) that blocks the channel or a missing allowlist entry for `--channels`; in that case use the development flag.
+
+## Resume
+
+State (remote session ID, reclaim token, whether Cockpit permissions were on) is saved per Claude Code session id in `~/.sessionweave/remote/claude/<session_id>.json`. When you restart with `claude --resume <session_id> --dangerously-load-development-channels plugin:sessionweave@sessionweave`, the `SessionStart` hook (source `resume`) and the channel server reclaim the same `rs-` ID automatically. If the ID was released meanwhile (offline for more than 120 s and taken by someone else) the session gets a new ID. A saved state without the permissions flag resumes with relay off. `/clear` starts a new Claude session id; remote control stays attached to the session it was turned on in (the mirror continues) until you turn it off and on again.
+
+## Permission relay
+
+When channels are active, Claude Code also sends each tool-approval prompt to the server. It is asked in the Cockpit (summary: tool, Claude's description and the arguments, every invisible or control character shown as an escape, at most 1900 characters as head + marker + tail). The terminal dialog stays open and **the first answer wins inside Claude Code**. A Cockpit answer is forwarded as a channel permission verdict. Limitation: the channel server cannot see an answer given at the terminal, so the broker keeps that request pending and a later Cockpit answer is recorded by the broker although Claude Code drops it (harmless, but the Cockpit may show the prompt as answered with a decision that was not applied). Use `permissions: false` in the `remote_control` call (ask Claude: "turn remote control on without permissions") to keep prompts terminal-only.
+
+## How it works
+
+- `.claude-plugin/plugin.json` declares the stdio MCP server `sessionweave` (`node ${CLAUDE_PLUGIN_ROOT}/dist/channel.cjs`) with the `claude/channel` and `claude/channel/permission` capabilities and the tools `remote_send` and `remote_control`, and `hooks/hooks.json` the hooks (exec form, `node dist/hooks.cjs`).
+- The `SessionStart` hook writes `{session_id, transcript_path, cwd, source}` to `~/.sessionweave/remote/claude/current-<claude pid>.json` (0600, directory 0700). The channel server is spawned by the same `claude` process, so it finds the file by its parent pid (if a shell wrapper sits in between, both walk up past `sh`/`bash`/`zsh`). Stale files of dead processes are removed.
+- Hooks talk to the channel server over a private unix socket `~/.sessionweave/remote/claude/sock-<claude pid>` (0600): `UserPromptSubmit` (synchronous, so it can block `@rs-` prompts; every other prompt passes untouched), and `PostToolUse` and `Stop` (async). If the server is not reachable the hooks do nothing and never block a prompt.
+- The MCP SDK is pinned to 1.32.3, whose newest protocol revision is 2025-11-25; revision 2026-07-28 (which the recon says a channel server must not negotiate) is not supported by it, and a test asserts that.
+- Security: peer and Cockpit text is wrapped by the core wrappers (never hand-built), the channel `meta` keys are `origin`, `message_id`, `from_rsid` only. The `remote_control` tool can be called by the model, so a prompt-injected model could switch remote control on or off for its own session; the tool description restricts it to explicit user requests.
+
+## Development
+
+```bash
+npm ci && npm run lint && npm test            # from the repo root
+npm run build --workspace @sessionweave/claude-code
+SW_URL=... SW_ACCOUNT_TOKEN=... node packages/claude-code/scripts/live-smoke.mjs   # plays Claude Code against a real broker
+claude plugin validate packages/claude-code && claude plugin validate .
+```
