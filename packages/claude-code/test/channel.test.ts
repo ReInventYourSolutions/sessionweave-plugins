@@ -95,6 +95,19 @@ test("a Cockpit message is pushed as a channel notification with core's wrapCock
   for (const k of Object.keys(s.pushed[0]!.meta ?? {})) assert.match(k, /^[A-Za-z0-9_]+$/);
 });
 
+test("a Cockpit message written in another session's chat names it; meta from_rsid only if valid", async () => {
+  const s = await setup();
+  await on(s);
+  await s.clients[0]!.onMessage({ message_id: "m3", origin: "cockpit", from_rsid: "rs-bbbb", from_label: "pi · x", text: "go" });
+  await s.clients[0]!.onMessage({ message_id: "m4", origin: "cockpit", from_rsid: 'rs-"><x', from_label: "pi · x", text: "go" });
+  await tick();
+  assert.equal(s.pushed[0]!.content, "[SessionWeave · from the Cockpit, written in @rs-bbbb's chat (pi · x) — to answer, use the remote_send tool with to=\"@rs-bbbb\".]\ngo");
+  assert.equal(s.pushed[0]!.meta?.origin, "cockpit");
+  assert.equal(s.pushed[0]!.meta?.from_rsid, "rs-bbbb");
+  assert.equal(s.pushed[1]!.content, "[SessionWeave · from the Cockpit] go");
+  assert.equal(s.pushed[1]!.meta?.from_rsid, undefined);
+});
+
 test("a peer message is pushed with wrapPeer and from_rsid meta; the body cannot fake the wrapper", async () => {
   const s = await setup();
   await on(s);

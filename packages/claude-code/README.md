@@ -38,7 +38,7 @@ If your organization lists the plugin in `allowedChannelPlugins` (managed settin
   claude --resume <session_id> --dangerously-load-development-channels plugin:sessionweave@sessionweave
   ```
 
-- Messages from the Cockpit or a peer reach the model as `<channel source="sessionweave" origin="cockpit|peer" ...>` events with the text `[SessionWeave · from the Cockpit] ...` or `[SessionWeave · message from @rs-… ...]`. An idle Claude starts a turn; a busy one gets them together on its next turn.
+- Messages from the Cockpit or a peer reach the model as `<channel source="sessionweave" origin="cockpit|peer" ...>` events with the text `[SessionWeave · from the Cockpit] ...` or `[SessionWeave · message from @rs-… ...]`. When the owner wrote it in another remote session's chat (`@rs-x text`), the header reads `[SessionWeave · from the Cockpit, written in @rs-x's chat (label) — to answer, use the remote_send tool with to="@rs-x".]`; it keeps Cockpit authority. An idle Claude starts a turn; a busy one gets them together on its next turn.
 - Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. The prompt hook sends it and blocks the prompt, so the model never sees your text; Claude Code shows `[SessionWeave · sent to @rs-<id>]` (or the broker error: not found, unreachable, rate limited). A prompt starting with `@rs-` that is not a valid `@rs-<id> <text>` is refused the same way. `me@rs-host.com` is an ordinary prompt.
 - The model answers a peer with the `remote_send` tool (`to="@rs-<id>"`).
 - Typed prompts, the assistant's final text of each turn and tool summaries are mirrored to the Cockpit. Messages the server pushed are never mirrored again (the broker writes them into the transcript when it delivers them).

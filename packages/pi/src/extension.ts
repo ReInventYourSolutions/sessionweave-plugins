@@ -122,7 +122,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
   async function onMessage(msg: InboundMessage): Promise<void> {
     const text = msg.origin === "peer"
       ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text })
-      : wrapCockpit(msg.text);
+      : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
     injected.add(text);
     if (injected.size > 200) injected.delete(injected.values().next().value as string);
     // Always followUp: pi ignores deliverAs while idle, and when a run starts in the idle window a

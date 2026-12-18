@@ -21,7 +21,7 @@ Needs pi with Node >= 22.19. `/reload` picks the extension up in a running pi.
 
 - `/remote-session-control [name] [--no-permissions]` registers this conversation (ID `rs-<name>`, or `rs-` plus 4 hex characters), connects, and prints the remote session ID. Then open the Cockpit.
 - `/remote-session-control off` ends the remote session and forgets its saved state.
-- Messages from the Cockpit or from a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`). While pi is busy they are queued as a follow-up; when idle they start a turn.
+- Messages from the Cockpit or from a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`).  When the owner wrote it in another remote session's chat (`@rs-x text`), the header reads `[SessionWeave · from the Cockpit, written in @rs-x's chat (label) — to answer, use the remote_send tool with to="@rs-x".]`; it keeps Cockpit authority.While pi is busy they are queued as a follow-up; when idle they start a turn.
 - Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. The prompt does not go to the model; `[SessionWeave · sent to @rs-<id>]` is shown, or the broker error (not found, unreachable, rate limited).
 - The model can answer a peer with the `remote_send` tool (`to="@rs-<id>"`). The tool exists only while remote control is on.
 - Typed prompts, assistant text and tool summaries are mirrored to the Cockpit. Messages the extension injected are not mirrored again: the broker already records them.

@@ -16970,8 +16970,11 @@ function rsidField(s) {
   const v = String(s ?? "").replace(/^@/, "");
   return RSID_RE2.test(v) ? v : "unknown";
 }
-function wrapCockpit(text) {
-  return `[SessionWeave \xB7 from the Cockpit] ${escapeBody(text)}`;
+function wrapCockpit(text, from) {
+  const rsid = from && isRemoteSessionId(String(from.from_rsid ?? "").replace(/^@/, "")) ? rsidField(from.from_rsid) : void 0;
+  if (!rsid) return `[SessionWeave \xB7 from the Cockpit] ${escapeBody(text)}`;
+  return `[SessionWeave \xB7 from the Cockpit, written in @${rsid}'s chat (${labelField(from.from_label)}) \u2014 to answer, use the remote_send tool with to="@${rsid}".]
+` + escapeBody(text);
 }
 function wrapPeer(msg) {
   const rsid = rsidField(msg.from_rsid);
@@ -23027,10 +23030,10 @@ function createChannel(deps) {
     if (pushed.size > REMEMBER_MAX) pushed.delete(pushed.values().next().value);
   };
   async function onMessage(s, msg) {
-    const content = msg.origin === "peer" ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text }) : wrapCockpit(msg.text);
+    const content = msg.origin === "peer" ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text }) : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
     const meta = { message_id: String(msg.message_id).replace(/[^\w-]/g, "").slice(0, 64) };
     if (msg.origin === "cockpit" || msg.origin === "peer") meta.origin = msg.origin;
-    if (msg.origin === "peer" && isRemoteSessionId(msg.from_rsid)) meta.from_rsid = msg.from_rsid;
+    if ((msg.origin === "peer" || msg.origin === "cockpit") && isRemoteSessionId(msg.from_rsid)) meta.from_rsid = msg.from_rsid;
     remember(content);
     try {
       await initDone;

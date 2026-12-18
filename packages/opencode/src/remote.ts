@@ -132,7 +132,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   async function onMessage(s: Sess, msg: InboundMessage): Promise<void> {
     const text = msg.origin === "peer"
       ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text })
-      : wrapCockpit(msg.text);
+      : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
     remember(s.skip, text);
     let lastErr: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {

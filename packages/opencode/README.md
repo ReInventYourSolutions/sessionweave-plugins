@@ -29,7 +29,7 @@ A plugin file works too: `~/.config/opencode/plugins/sessionweave.ts` containing
 ## Use
 
 - `/remote-session-control [name] [--no-permissions]` turns remote control on for THIS session only (ID `rs-<name>`, or `rs-` plus 4 hex characters). Then open the Cockpit. `/remote-session-control off` ends it and forgets the saved state.
-- Messages from the Cockpit or a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`), queued behind a running turn; an idle session wakes up for them.
+- Messages from the Cockpit or a peer arrive as a normal user message (`[SessionWeave · from the Cockpit] ...`), queued behind a running turn; an idle session wakes up for them. When the owner wrote it in another remote session's chat (`@rs-x text`), the header reads `[SessionWeave · from the Cockpit, written in @rs-x's chat (label) — to answer, use the remote_send tool with to="@rs-x".]`; it keeps Cockpit authority.
 - Type `@rs-<id> your message` at the start of a prompt to send it to another remote session. opencode v2 cannot cancel a prompt without an opaque error, so the prompt is rewritten: the model sees only `[SessionWeave · sent to @rs-<id>]` (or the broker error: not found, unreachable, rate limited), never your text. A prompt starting with `@rs-` that is not a valid `@rs-<id> <text>` is refused the same way, never passed on as an instruction.
 - The model answers a peer with the `remote_send` tool (`to="@rs-<id>"`); the tool answers "Not sent" in sessions without remote control.
 - Typed prompts, assistant text and tool summaries are mirrored to the Cockpit. Messages the plugin injected are not mirrored again: the broker already records them.

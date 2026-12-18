@@ -73,6 +73,12 @@ test("inbound cockpit message: wrapped, always delivered as followUp (busy or id
   assert.deepEqual(pi.userMessages[1]!.options, { deliverAs: "followUp" });
 });
 
+test("inbound cockpit message written in another session's chat names it", async () => {
+  const { client, pi } = await start();
+  await client.onMessage({ message_id: "1", origin: "cockpit", from_rsid: "rs-bbbb", from_label: "opencode · x", text: "hi" });
+  assert.equal(pi.userMessages[0]!.content, "[SessionWeave · from the Cockpit, written in @rs-bbbb's chat (opencode · x) — to answer, use the remote_send tool with to=\"@rs-bbbb\".]\nhi");
+});
+
 test("inbound peer message uses wrapPeer", async () => {
   const { client, pi } = await start();
   await client.onMessage({ message_id: "1", origin: "peer", from_rsid: "rs-bbbb", from_label: "opencode · x", text: "hi" });

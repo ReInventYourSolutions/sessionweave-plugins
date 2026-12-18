@@ -7,6 +7,7 @@
  *    \n. ZWJ, ZWNJ and variation selectors are kept (emoji sequences, Persian, ...);
  *  - detection uses a folded copy of each body line (see fold()). If the folded line contains
  *    `[sessionweave` ANYWHERE, the line is escaped by prefixing it with a backslash;
+ *  - the Cockpit header may also carry from_rsid/from_label (message written in another session's chat); same rules;
  *  - header fields: from_rsid must be a valid remote session id (else `unknown`); from_label is
  *    restricted to [A-Za-z0-9 ._·-] (anything else becomes `_`), at most 80 characters.
  */
@@ -83,8 +84,20 @@ function rsidField(s: unknown): string {
 
 export interface PeerMessage { from_rsid: string; from_label?: string; text: string }
 
-export function wrapCockpit(text: string): string {
-  return `[SessionWeave · from the Cockpit] ${escapeBody(text)}`;
+/**
+ * A Cockpit (owner) message. When the owner wrote it in another remote session's chat the broker
+ * adds from_rsid/from_label; the header then names that chat so the agent knows whom to answer.
+ * Without a valid from_rsid the text is the plain Cockpit header. Cockpit authority is kept: the
+ * peer wording is never used here.
+ */
+export function wrapCockpit(text: string, from?: { from_rsid?: unknown; from_label?: unknown }): string {
+  const rsid = from && isRemoteSessionId(String(from.from_rsid ?? "").replace(/^@/, "")) ? rsidField(from.from_rsid) : undefined;
+  if (!rsid) return `[SessionWeave · from the Cockpit] ${escapeBody(text)}`;
+  return (
+    `[SessionWeave · from the Cockpit, written in @${rsid}'s chat (${labelField(from!.from_label)}) — ` +
+    `to answer, use the remote_send tool with to="@${rsid}".]\n` +
+    escapeBody(text)
+  );
 }
 
 export function wrapPeer(msg: PeerMessage): string {

@@ -113,6 +113,13 @@ test("inbound cockpit message: wrapped, queued, wakes an idle session, marked as
   assert.equal(p.metadata?.sessionweave, "inbound");
 });
 
+test("inbound cockpit message written in another session's chat names it", async () => {
+  const { clients, cmd, oc } = await boot();
+  await cmd(S1);
+  await clients[0]!.onMessage({ message_id: "m", origin: "cockpit", from_rsid: "rs-zzzz", from_label: "pi · x", text: "hello" });
+  assert.equal(oc.prompts[0].text, "[SessionWeave · from the Cockpit, written in @rs-zzzz's chat (pi · x) — to answer, use the remote_send tool with to=\"@rs-zzzz\".]\nhello");
+});
+
 test("inbound peer message uses wrapPeer", async () => {
   const { clients, cmd, oc } = await boot();
   await cmd(S1);

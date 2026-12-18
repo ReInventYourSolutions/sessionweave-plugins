@@ -171,11 +171,11 @@ export function createChannel(deps: ChannelDeps) {
   async function onMessage(s: Sess, msg: InboundMessage): Promise<void> {
     const content = msg.origin === "peer"
       ? wrapPeer({ from_rsid: msg.from_rsid ?? "unknown", from_label: msg.from_label, text: msg.text })
-      : wrapCockpit(msg.text);
+      : wrapCockpit(msg.text, { from_rsid: msg.from_rsid, from_label: msg.from_label });
     // meta values become attributes of the <channel> tag the model reads: only validated values go in.
     const meta: Record<string, string> = { message_id: String(msg.message_id).replace(/[^\w-]/g, "").slice(0, 64) };
     if (msg.origin === "cockpit" || msg.origin === "peer") meta.origin = msg.origin;
-    if (msg.origin === "peer" && isRemoteSessionId(msg.from_rsid)) meta.from_rsid = msg.from_rsid;
+    if ((msg.origin === "peer" || msg.origin === "cockpit") && isRemoteSessionId(msg.from_rsid)) meta.from_rsid = msg.from_rsid;
     remember(content);
     try {
       await initDone;
