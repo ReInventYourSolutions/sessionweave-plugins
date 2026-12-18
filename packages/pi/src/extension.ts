@@ -20,6 +20,8 @@ const CUSTOM_TYPE = "sessionweave";
 export const UNGATED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "remote_send"]);
 /** The broker rejects summaries over 2000 characters; stay below with room for the marker. */
 const SUMMARY_CAP = 1900;
+const SUMMARY_HEAD = 1200;
+const SUMMARY_TAIL = 600;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_COCKPIT_ANSWER_WAIT_MS = 10_000;
 
@@ -58,18 +60,25 @@ function toolSummary(name: string, input: Record<string, unknown> | undefined): 
   try { return oneLine(JSON.stringify(i), 200); } catch { return name; }
 }
 
-/** Make everything visible: newline as ⏎, other control / bidi / invisible characters as \xNN or \uNNNN. Never folds whitespace. */
+const INVISIBLE = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}]/u;
+const NON_ASCII_SPACE = /\p{Zs}/u;
+const FILLERS = new Set([0x3164, 0xffa0, 0x115f, 0x1160, 0x2800]);
+const esc = (c: number) =>
+  c < 0x100 ? `\\x${c.toString(16).padStart(2, "0")}` : c > 0xffff ? `\\u{${c.toString(16)}}` : `\\u${c.toString(16).padStart(4, "0")}`;
+
+/**
+ * Lossless, unambiguous rendering: a real newline is shown as ⏎, a literal ⏎ as \u23ce, a backslash as
+ * \\, and every control / format / bidi / default-ignorable / unassigned code point, every non-ASCII
+ * space and the blank-looking fillers as \xNN, \uNNNN or \u{...}. Never folds whitespace.
+ */
 export function visible(text: string): string {
   let out = "";
   for (const ch of text) {
     const c = ch.codePointAt(0)!;
     if (ch === "\n") out += "⏎";
-    else if (ch === "\\") out += "\\";
-    else if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) out += `\\x${c.toString(16).padStart(2, "0")}`;
-    else if (
-      c === 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
-      c === 0xfeff || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0xe0000 && c <= 0xe007f) || (c >= 0xd800 && c <= 0xdfff)
-    ) out += c > 0xffff ? `\\u{${c.toString(16)}}` : `\\u${c.toString(16).padStart(4, "0")}`;
+    else if (ch === "\\") out += "\\\\";
+    else if (c === 0x23ce) out += "\\u23ce";
+    else if (INVISIBLE.test(ch) || (c !== 0x20 && NON_ASCII_SPACE.test(ch)) || FILLERS.has(c)) out += esc(c);
     else out += ch;
   }
   return out;
@@ -93,11 +102,12 @@ export function describeCall(name: string, input: Record<string, unknown> | unde
   return `${visible(name)}: ${visible(json ?? "")}`;
 }
 
-/** What the broker gets: the same text, cut to SUMMARY_CAP code points with an explicit marker. */
+/** What the broker gets: the whole text when short, else head + explicit marker + tail, so the end of a long command is always visible. */
 export function brokerSummary(full: string): string {
   const chars = [...full];
   if (chars.length <= SUMMARY_CAP) return full;
-  return `${chars.slice(0, SUMMARY_CAP).join("")}[… ${chars.length - SUMMARY_CAP} more characters not shown — see the terminal]`;
+  const omitted = chars.length - SUMMARY_HEAD - SUMMARY_TAIL;
+  return `${chars.slice(0, SUMMARY_HEAD).join("")}[… ${omitted} characters omitted — see the terminal …]${chars.slice(chars.length - SUMMARY_TAIL).join("")}`;
 }
 
 function textOf(content: unknown): string {
@@ -335,6 +345,13 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     post([{ role: "tool", text: `${event.toolName}${args ? ` ${args}` : ""} → ${event.isError ? "error: " : ""}${res}` }]);
   });
 
+  /** The terminal's decision already took effect; the Cockpit also answered. Say so instead of dropping it. */
+  function reportLateCockpit(tool: string, applied: Decision, cockpitDecision: Decision | null): void {
+    show(cockpitDecision
+      ? `[SessionWeave · the Cockpit also answered ${cockpitDecision} for ${visible(tool)}; the terminal's ${applied} was applied]`
+      : `[SessionWeave · the Cockpit also answered for ${visible(tool)}; the terminal's ${applied} was applied]`);
+  }
+
   // ---- permissions: first answer wins (terminal dialog vs broker/Cockpit) ----
   async function gate(c: RemoteClient, ctx: ExtensionContext, tool: string, input: Record<string, unknown>) {
     const requestId = randomUUID();
@@ -346,6 +363,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     let settle!: (w: Win) => void;
     const first = new Promise<Win>((r) => { settle = r; });
     let ask: "pending" | "ok" | "failed" = "pending";
+    let lateWatch = false;
     let cockpitSays!: (d: Decision) => void;
     const cockpit = new Promise<Decision>((r) => { cockpitSays = r; });
     pending.set(requestId, { hasUI: ctx.hasUI, resolve: (d) => { cockpitSays(d); settle({ decision: d, source: "broker" }); } });
@@ -370,7 +388,10 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       // The terminal answered first, or so it seems.
       if (ask === "pending") {
         // Broker slow: do not make the user wait. Tell the broker afterwards if the ask goes through.
-        void toBroker.then(() => { if (ask === "ok") return c.answerPermission(requestId, won.decision, "terminal"); }).catch(() => {});
+        lateWatch = true; // keep listening for the Cockpit's answer after returning
+        void toBroker.then(() => { if (ask === "ok") return c.answerPermission(requestId, won.decision, "terminal"); }).catch((e) => {
+          if (e instanceof RemoteError && e.code === "permission_answered") void Promise.race([cockpit, new Promise<null>((r) => setTimeout(() => r(null), deps.cockpitAnswerWaitMs))]).then((d) => reportLateCockpit(tool, won.decision, d));
+        }).finally(() => setTimeout(() => pending.delete(requestId), deps.cockpitAnswerWaitMs + 50));
       } else if (ask === "ok") {
         try {
           await c.answerPermission(requestId, won.decision, "terminal");
@@ -390,7 +411,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       return won.decision === "allow" ? undefined : deny("Denied at the terminal.");
     } finally {
       if (timer) clearTimeout(timer);
-      pending.delete(requestId);
+      if (!lateWatch) pending.delete(requestId);
     }
   }
 }

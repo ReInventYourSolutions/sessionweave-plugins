@@ -300,15 +300,18 @@ test("terminal prompt shows the FULL command with control characters made visibl
   await p;
 });
 
-test("broker summary is capped below 2000 chars and says how much was cut", async () => {
+test("broker summary keeps head and tail within the cap, with an explicit omitted marker", async () => {
   const { client, pi, ctx } = await start();
-  const p = pi.emit("tool_call", { toolName: "bash", toolCallId: "c", input: { command: "x".repeat(5000) } }, ctx);
+  const cmd = "H".repeat(1500) + "M".repeat(3000) + "echo DANGEROUS-TAIL";
+  const p = pi.emit("tool_call", { toolName: "bash", toolCallId: "c", input: { command: cmd } }, ctx);
   await tick();
   const s: string = client.asked[0].summary;
   assert.ok([...s].length <= 2000, String([...s].length));
-  assert.match(s, /\[… \d+ more characters not shown — see the terminal\]$/);
-  const n = Number(/\[… (\d+) more/.exec(s)![1]);
-  assert.equal([...s].length - [...`[… ${n} more characters not shown — see the terminal]`].length + n, [...("bash: " + "x".repeat(5000))].length);
+  assert.ok(s.endsWith("echo DANGEROUS-TAIL"), "tail visible");
+  assert.ok(s.startsWith("bash: HHH"), "head visible");
+  const m = /\[… (\d+) characters omitted — see the terminal …\]/.exec(s);
+  assert.ok(m);
+  assert.equal([...("bash: " + cmd)].length - Number(m[1]), [...s].length - [...m[0]].length);
   ctx.confirmCalls[0].resolve(false);
   await p;
 });
@@ -320,7 +323,7 @@ test("a short summary is sent whole; write shows path and size, edit shows the d
   let s: string = client.asked[0].summary;
   assert.match(s, /write \/etc\/x \(11 chars\)/);
   assert.ok(s.includes("hello⏎world"));
-  assert.doesNotMatch(s, /more characters not shown/);
+  assert.doesNotMatch(s, /characters omitted/);
   ctx.confirmCalls[0].resolve(false); await p;
   client.asked.length = 0; ctx.confirmCalls.length = 0;
   p = pi.emit("tool_call", { toolName: "edit", toolCallId: "d", input: { path: "a.ts", edits: [{ oldText: "foo", newText: "bar" }] } }, ctx);
@@ -464,4 +467,48 @@ test("running the command twice while active just reports the id", async () => {
   await pi.commands.get("remote-session-control").handler("", ctx);
   assert.equal(clients.length, 1);
   assert.ok(ctx.notes.at(-1).m.includes("rs-aaaa"));
+});
+
+import { visible } from "../src/extension.ts";
+
+test("visible: backslash and a literal newline glyph cannot forge escapes or newlines", () => {
+  assert.equal(visible("a\nb"), "a⏎b");
+  assert.equal(visible("a⏎b"), "a\\u23ceb");
+  assert.equal(visible("\\x1b"), "\\\\x1b");
+  assert.notEqual(visible("\x1b"), visible("\\x1b"));
+  assert.equal(visible("\x1b"), "\\x1b");
+  assert.notEqual(visible("\n"), visible("⏎"));
+});
+
+test("visible: classes of invisible characters are all escaped", () => {
+  const cases: [string, string][] = [
+    ["\u0007", "\\x07"], ["\t", "\\x09"], ["\u007f", "\\x7f"], ["\u0085", "\\x85"],       // controls
+    ["\u061c", "\\u061c"], ["\u202e", "\\u202e"], ["\u2066", "\\u2066"], ["\u200f", "\\u200f"], // bidi
+    ["\u00a0", "\\xa0"], ["\u2003", "\\u2003"], ["\u3000", "\\u3000"], ["\u1680", "\\u1680"],     // non-ASCII spaces
+    ["\ufe0f", "\\ufe0f"], ["\u{e0100}", "\\u{e0100}"], ["\u180b", "\\u180b"],                    // variation selectors
+    ["\u3164", "\\u3164"], ["\uffa0", "\\uffa0"], ["\u115f", "\\u115f"], ["\u1160", "\\u1160"], ["\u2800", "\\u2800"], // fillers
+    ["\u200b", "\\u200b"], ["\ufeff", "\\ufeff"], ["\u00ad", "\\xad"], ["\u{e0041}", "\\u{e0041}"], // format, tag
+    ["\ud800", "\\ud800"], ["\u0378", "\\u0378"], ["\ue000", "\\ue000"],                          // lone surrogate, unassigned, private use
+  ];
+  for (const [raw, want] of cases) assert.equal(visible(`a${raw}b`), `a${want}b`, JSON.stringify(raw));
+  assert.equal(visible("plain ascii é ü 日本 😀"), "plain ascii é ü 日本 😀");
+});
+
+test("terminal answered first while the ask was pending, then the broker says 409: the user is told, the terminal's decision stands", async () => {
+  const { client, pi, ctx } = await start();
+  let release!: () => void;
+  client.askGate = new Promise<void>((r) => { release = r; });
+  client.answerError = new RemoteError("permission_answered", 409, "already");
+  const p = pi.emit("tool_call", bash(), ctx);
+  await tick();
+  ctx.confirmCalls[0].resolve(true);
+  assert.equal(await p, undefined, "terminal allow applied");
+  release();
+  await tick(10);
+  await client.onAnswer({ request_id: client.asked[0].request_id, decision: "deny" });
+  await tick(20);
+  const note = pi.customMessages.map((m) => m.message.content).find((c: string) => /Cockpit also answered/.test(c));
+  assert.ok(note, "late cockpit answer reported");
+  assert.match(note, /answered deny for bash.*terminal's allow was applied/);
+  assert.equal(pi.customMessages.at(-1)!.options.triggerTurn, false);
 });
