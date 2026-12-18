@@ -38,12 +38,14 @@ When saved state exists, the extension reclaims the same remote session ID autom
 
 ## Permissions policy
 
-pi has no approval prompts of its own. While remote control is on and the session was registered with permissions (the default; `--no-permissions` turns it off), calls to `bash`, `powershell`, `write` and `edit` ask first:
+pi has no approval prompts of its own, so the extension gates by default: while remote control is on and the session was registered with permissions (the default; `--no-permissions` turns it off), EVERY tool call asks first, except the read-only built-ins `read`, `grep`, `find`, `ls` and our own `remote_send`. MCP tools, other extensions' tools and new built-ins are therefore gated too.
 
-- The request goes to the broker (Cockpit notification) and, when pi has a UI (TUI or RPC), an allow/deny dialog opens at the terminal. The first answer wins; if the Cockpit answers first the dialog is closed, if the terminal answers first it is posted to the broker as `source: "terminal"`.
+- The terminal dialog opens at once and shows the full call: the whole command (or path, size and content of a write, or each edit's old/new text), never truncated or folded; newlines show as ⏎ and control, bidi and invisible characters as `\xNN` / `\uNNNN`. The request goes to the broker in parallel (a hung broker, 15 s request timeout, never delays the dialog). The broker/Cockpit copy is the same text cut at 1900 characters, ending with `[… N more characters not shown — see the terminal]`.
+- The first answer wins: if the Cockpit answers first the dialog is closed; if the terminal answers first it is posted to the broker as `source: "terminal"` (afterwards, if the broker was slow).
 - If the broker says the Cockpit answered first (409 `permission_answered`), the Cockpit's answer applies, not the terminal's; if that answer does not arrive within 10 s the call is denied.
 - Without a UI (print mode) only the Cockpit answer applies; with no answer within 10 minutes the call is denied. If the broker cannot be reached, a call without UI is denied at once, and with a UI the terminal decides alone.
-- A deny blocks the tool call with a reason the model sees. Read-only tools (`read`, `grep`, `find`, `ls`) are never gated.
+- A deny blocks the tool call with a reason the model sees.
+- Inbound messages are always delivered as follow-ups; if pi refuses one twice you get an error notice (the text stays in the Cockpit transcript).
 
 ## Develop
 

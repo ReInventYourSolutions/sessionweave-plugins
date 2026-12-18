@@ -283,3 +283,14 @@ test("heartbeat: a healthy connection is not dropped", async () => {
   assert.deepEqual(states, ["online"]);
   assert.equal(b.wsUrls.length, 1);
 });
+
+test("a hung broker raises network_error after requestTimeoutMs instead of hanging", async () => {
+  const c = mk({ requestTimeoutMs: 150 });
+  await c.register({ ...reg, name: "api" });
+  b.hang = true;
+  try {
+    const t0 = Date.now();
+    await assert.rejects(c.askPermission({ request_id: "q", tool: "bash", summary: "x" }), (e: any) => e instanceof RemoteError && e.code === "network_error" && /did not answer/.test(e.message));
+    assert.ok(Date.now() - t0 < 2000);
+  } finally { b.hang = false; }
+});

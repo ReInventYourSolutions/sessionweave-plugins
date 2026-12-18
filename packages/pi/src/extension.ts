@@ -11,8 +11,15 @@ import { Type } from "typebox";
 
 const RUNTIME = "pi";
 const CUSTOM_TYPE = "sessionweave";
-/** pi has no built-in approval prompts. These built-in tools can change the machine, so they are gated. */
-export const GATED_TOOLS: ReadonlySet<string> = new Set(["bash", "powershell", "write", "edit"]);
+/**
+ * pi has no built-in approval prompts, so the gate is gate-by-default: while remote control is on with
+ * permissions, EVERY tool call needs approval except these. The read-only built-ins cannot change the
+ * machine; `remote_send` only reaches remote sessions of the same account and fails closed (gating it
+ * would block replies to peers). MCP tools, other extensions' tools and new built-ins stay gated.
+ */
+export const UNGATED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls", "remote_send"]);
+/** The broker rejects summaries over 2000 characters; stay below with room for the marker. */
+const SUMMARY_CAP = 1900;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_COCKPIT_ANSWER_WAIT_MS = 10_000;
 
@@ -51,15 +58,46 @@ function toolSummary(name: string, input: Record<string, unknown> | undefined): 
   try { return oneLine(JSON.stringify(i), 200); } catch { return name; }
 }
 
-function permissionSummary(name: string, input: Record<string, unknown> | undefined): string {
-  const i = input ?? {};
-  if (typeof i.command === "string") return `${name}: ${oneLine(i.command, 300)}`;
-  const path = typeof i.path === "string" ? i.path : typeof i.file_path === "string" ? i.file_path : undefined;
-  if (path) {
-    const extra = typeof i.content === "string" ? ` (${i.content.length} chars)` : "";
-    return `${name} ${oneLine(path, 300)}${extra}`;
+/** Make everything visible: newline as ⏎, other control / bidi / invisible characters as \xNN or \uNNNN. Never folds whitespace. */
+export function visible(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (ch === "\n") out += "⏎";
+    else if (ch === "\\") out += "\\";
+    else if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) out += `\\x${c.toString(16).padStart(2, "0")}`;
+    else if (
+      c === 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) ||
+      c === 0xfeff || (c >= 0xfff9 && c <= 0xfffb) || (c >= 0xe0000 && c <= 0xe007f) || (c >= 0xd800 && c <= 0xdfff)
+    ) out += c > 0xffff ? `\\u{${c.toString(16)}}` : `\\u${c.toString(16).padStart(4, "0")}`;
+    else out += ch;
   }
-  return `${name}: ${toolSummary(name, input)}`;
+  return out;
+}
+
+/** The whole call, for the terminal dialog: nothing truncated, nothing folded. */
+export function describeCall(name: string, input: Record<string, unknown> | undefined): string {
+  const i = input ?? {};
+  const path = typeof i.path === "string" ? i.path : typeof i.file_path === "string" ? i.file_path : undefined;
+  if (typeof i.command === "string" && (name === "bash" || name === "powershell")) return `${name}: ${visible(i.command)}`;
+  if (name === "write" && path !== undefined && typeof i.content === "string") {
+    return `write ${visible(path)} (${[...i.content].length} chars)\n${visible(i.content)}`;
+  }
+  if (name === "edit" && path !== undefined && Array.isArray(i.edits)) {
+    const diff = (i.edits as { oldText?: unknown; newText?: unknown }[])
+      .map((e) => `- ${visible(String(e?.oldText ?? ""))}\n+ ${visible(String(e?.newText ?? ""))}`).join("\n");
+    return `edit ${visible(path)} (${i.edits.length} edit${i.edits.length === 1 ? "" : "s"})\n${diff}`;
+  }
+  let json: string;
+  try { json = JSON.stringify(i); } catch { json = "[unserializable input]"; }
+  return `${visible(name)}: ${visible(json ?? "")}`;
+}
+
+/** What the broker gets: the same text, cut to SUMMARY_CAP code points with an explicit marker. */
+export function brokerSummary(full: string): string {
+  const chars = [...full];
+  if (chars.length <= SUMMARY_CAP) return full;
+  return `${chars.slice(0, SUMMARY_CAP).join("")}[… ${chars.length - SUMMARY_CAP} more characters not shown — see the terminal]`;
 }
 
 function textOf(content: unknown): string {
@@ -113,10 +151,18 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       : wrapCockpit(msg.text);
     injected.add(text);
     if (injected.size > 200) injected.delete(injected.values().next().value as string);
-    let idle = false;
-    try { idle = lastCtx ? lastCtx.isIdle() : false; } catch { idle = false; }
-    // While streaming a delivery mode is required; when idle the message starts a turn itself.
-    pi.sendUserMessage(text, idle ? undefined : { deliverAs: "followUp" });
+    // Always followUp: pi ignores deliverAs while idle, and when a run starts in the idle window a
+    // bare call would throw and the message would be lost after the broker counted it delivered.
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await pi.sendUserMessage(text, { deliverAs: "followUp" });
+        return;
+      } catch (e) { lastErr = e; }
+    }
+    injected.delete(text);
+    notify(null, `SessionWeave: a ${msg.origin} message could not be delivered to pi (${errText(lastErr)}). It is in the Cockpit transcript; ask for it to be resent.`, "error");
+    throw lastErr;
   }
 
   function onAnswer(a: PermissionAnswer): void {
@@ -277,7 +323,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     if (!active || !client) return undefined;
     toolArgs.set(event.toolCallId, toolSummary(event.toolName, event.input));
     if (toolArgs.size > 500) toolArgs.delete(toolArgs.keys().next().value as string);
-    if (!permissionsOn || !GATED_TOOLS.has(event.toolName)) return undefined;
+    if (!permissionsOn || UNGATED_TOOLS.has(event.toolName)) return undefined;
     return gate(client, ctx, event.toolName, event.input);
   });
 
@@ -292,44 +338,50 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
   // ---- permissions: first answer wins (terminal dialog vs broker/Cockpit) ----
   async function gate(c: RemoteClient, ctx: ExtensionContext, tool: string, input: Record<string, unknown>) {
     const requestId = randomUUID();
-    const summary = permissionSummary(tool, input);
+    const full = describeCall(tool, input);
     const deny = (reason: string) => ({ block: true as const, reason });
     const ac = new AbortController();
+    type Win = { decision: Decision; source: "broker" | "timeout" | "terminal" | "ask_failed" };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const broker = new Promise<{ decision: Decision; source: "broker" | "timeout" }>((resolve) => {
-      pending.set(requestId, { hasUI: ctx.hasUI, resolve: (d) => resolve({ decision: d, source: "broker" }) });
-      if (!ctx.hasUI) timer = setTimeout(() => resolve({ decision: "deny", source: "timeout" }), deps.permissionTimeoutMs);
-    });
+    let settle!: (w: Win) => void;
+    const first = new Promise<Win>((r) => { settle = r; });
+    let ask: "pending" | "ok" | "failed" = "pending";
+    let cockpitSays!: (d: Decision) => void;
+    const cockpit = new Promise<Decision>((r) => { cockpitSays = r; });
+    pending.set(requestId, { hasUI: ctx.hasUI, resolve: (d) => { cockpitSays(d); settle({ decision: d, source: "broker" }); } });
+    if (!ctx.hasUI) timer = setTimeout(() => settle({ decision: "deny", source: "timeout" }), deps.permissionTimeoutMs);
+    // The broker ask runs in parallel: a slow or hung broker must never delay the terminal dialog.
+    const toBroker = c.askPermission({ request_id: requestId, tool: tool.slice(0, 200), summary: brokerSummary(full) }).then(
+      () => { ask = "ok"; },
+      () => { ask = "failed"; if (!ctx.hasUI) settle({ decision: "deny", source: "ask_failed" }); },
+    );
+    if (ctx.hasUI) {
+      ctx.ui.confirm(`SessionWeave: allow ${tool}?`, `${full}\n(also asked in the Cockpit)`, { signal: ac.signal })
+        .then((ok) => settle({ decision: ok ? "allow" : "deny", source: "terminal" }), () => settle({ decision: "deny", source: "terminal" }));
+    }
     try {
-      let brokerUp = true;
-      try { await c.askPermission({ request_id: requestId, tool, summary }); } catch { brokerUp = false; }
-      if (!brokerUp && !ctx.hasUI) return deny("SessionWeave could not reach the broker to ask for approval, so the call was denied.");
-      const racers: Promise<{ decision: Decision; source: "broker" | "timeout" | "terminal" }>[] = [];
-      if (brokerUp) racers.push(broker);
-      if (ctx.hasUI) {
-        racers.push(
-          ctx.ui.confirm(`SessionWeave: allow ${tool}?`, `${summary}${brokerUp ? "\n(also pending in the Cockpit)" : ""}`, { signal: ac.signal })
-            .then((ok) => ({ decision: (ok ? "allow" : "deny") as Decision, source: "terminal" as const })),
-        );
-      }
-      const won = await Promise.race(racers);
+      const won = await first;
+      if (won.source === "ask_failed") return deny("SessionWeave could not reach the broker to ask for approval, so the call was denied.");
       if (won.source === "timeout") return deny("Approval timed out (no answer from the Cockpit), so the call was denied.");
       if (won.source === "broker") {
         ac.abort();
         return won.decision === "allow" ? undefined : deny("Denied from the Cockpit.");
       }
       // The terminal answered first, or so it seems.
-      if (brokerUp) {
+      if (ask === "pending") {
+        // Broker slow: do not make the user wait. Tell the broker afterwards if the ask goes through.
+        void toBroker.then(() => { if (ask === "ok") return c.answerPermission(requestId, won.decision, "terminal"); }).catch(() => {});
+      } else if (ask === "ok") {
         try {
           await c.answerPermission(requestId, won.decision, "terminal");
         } catch (e) {
           if (e instanceof RemoteError && e.code === "permission_answered") {
             // The Cockpit was first: its answer decides, not ours. Fail closed if it never arrives.
             const late = await Promise.race([
-              broker,
+              cockpit,
               new Promise<null>((r) => setTimeout(() => r(null), deps.cockpitAnswerWaitMs)),
             ]);
-            if (!late || late.decision === "deny") return deny("Denied from the Cockpit.");
+            if (!late || late === "deny") return deny("Denied from the Cockpit.");
             return undefined;
           }
           // Could not tell the broker (network): the user's own terminal decision stands.

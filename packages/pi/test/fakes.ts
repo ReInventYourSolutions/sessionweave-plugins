@@ -17,6 +17,8 @@ export class FakeClient {
   sendError: RemoteError | null = null;
   answerError: RemoteError | null = null;
   askError: Error | null = null;
+  askGate: Promise<void> | null = null; // askPermission waits for this
+  failUserMessage = 0; // number of upcoming sendUserMessage calls that throw
   onMessage!: (m: InboundMessage) => void | Promise<void>;
   onAnswer!: (a: PermissionAnswer) => void | Promise<void>;
   handlers!: ConnectHandlers;
@@ -39,7 +41,7 @@ export class FakeClient {
     this.sent.push({ to, text });
     return { message_id: "m1" };
   }
-  async askPermission(r: any) { if (this.askError) throw this.askError; this.asked.push(r); }
+  async askPermission(r: any) { this.asked.push(r); if (this.askGate) await this.askGate; if (this.askError) throw this.askError; }
   async answerPermission(id: string, decision: string, source: string) {
     if (this.answerError) throw this.answerError;
     this.answered.push({ id, decision, source });
@@ -58,7 +60,16 @@ export class FakePi {
   on(ev: string, h: Handler) { (this.handlers.get(ev) ?? this.handlers.set(ev, []).get(ev)!).push(h); return () => {}; }
   registerTool(t: any) { this.tools.set(t.name, t); }
   registerCommand(n: string, o: any) { this.commands.set(n, o); }
-  sendUserMessage(content: any, options?: any) { this.userMessages.push({ content, options }); }
+  failUserMessage = 0;
+  asyncFail = false;
+  sendUserMessage(content: any, options?: any): any {
+    this.userMessages.push({ content, options });
+    if (this.failUserMessage > 0) {
+      this.failUserMessage--;
+      if (this.asyncFail) return Promise.reject(new Error("Agent is already processing"));
+      throw new Error("Agent is already processing");
+    }
+  }
   sendMessage(message: any, options?: any) { this.customMessages.push({ message, options }); }
   async emit(ev: string, e: any, ctx: any) {
     let last: any;

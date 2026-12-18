@@ -16,6 +16,7 @@ export class MockBroker {
   reclaimToken = "reclaim-1";
   failNext: { status: number; code: string } | null = null;
   mutePongs = false;
+  hang = false; // never answer HTTP requests
   rejectWs: number | null = null; // HTTP status to refuse the upgrade with
   url = "";
   private seq = 0;
@@ -63,6 +64,7 @@ export class MockBroker {
     const path = (req.url ?? "").split("?")[0]!;
     const call: Call = { method: req.method ?? "", path, auth: String(req.headers.authorization ?? ""), body, at: Date.now() };
     this.calls.push(call);
+    if (this.hang) return; // leave the request open
     const json = (status: number, obj: unknown) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
     if (this.failNext) {
       const f = this.failNext; this.failNext = null;

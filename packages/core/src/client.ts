@@ -66,6 +66,8 @@ export interface RemoteClientOptions {
   reconnect?: ReconnectOptions;
   /** Minimum gap between transcript posts (default 500 ms). */
   transcriptIntervalMs?: number;
+  /** Timeout of every REST call (default 15 s); a hung broker raises RemoteError network_error. */
+  requestTimeoutMs?: number;
 }
 
 const RSID_RE = /^rs-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
@@ -77,6 +79,7 @@ const REFUSALS_BEFORE_EXPIRY = 3;
 export class RemoteClient {
   private readonly base: string;
   private readonly accountToken: string;
+  private readonly requestTimeoutMs: number;
   private readonly persist?: (state: PersistedState) => void;
   private readonly rc: Required<ReconnectOptions>;
   private reg: Registration | null = null;
@@ -96,6 +99,7 @@ export class RemoteClient {
     this.base = opts.brokerUrl.replace(/\/+$/, "");
     this.accountToken = opts.accountToken;
     this.persist = opts.persist;
+    this.requestTimeoutMs = opts.requestTimeoutMs ?? 15_000;
     this.rc = { baseMs: 500, maxMs: 10_000, graceMs: 120_000, pingMs: 30_000, pongTimeoutMs: 10_000, ...opts.reconnect };
     this.batcher = new TranscriptBatcher(
       (entries) => this.asPlugin("POST", (id) => `/v1/remote-sessions/${id}/transcript`, { entries }).then(() => undefined),
@@ -340,9 +344,13 @@ export class RemoteClient {
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(this.requestTimeoutMs),
       });
     } catch (e) {
-      throw new RemoteError("network_error", 0, `cannot reach the broker: ${(e as Error).message}`);
+      const timedOut = (e as Error)?.name === "TimeoutError";
+      throw new RemoteError("network_error", 0, timedOut
+        ? `the broker did not answer within ${this.requestTimeoutMs} ms`
+        : `cannot reach the broker: ${(e as Error).message}`);
     }
     const text = await res.text();
     let json: any;

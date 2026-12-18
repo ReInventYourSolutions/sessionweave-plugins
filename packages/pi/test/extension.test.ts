@@ -61,7 +61,7 @@ test("register failure is shown, never thrown", async () => {
   assert.equal(await s.pi.emit("input", { text: "@rs-bbbb hi", source: "interactive" }, s.ctx), undefined);
 });
 
-test("inbound cockpit message: wrapped, followUp while busy, no deliverAs while idle", async () => {
+test("inbound cockpit message: wrapped, always delivered as followUp (busy or idle)", async () => {
   const { client, pi, ctx } = await start();
   ctx.idle = false;
   await client.onMessage({ message_id: "1", origin: "cockpit", text: "do it" });
@@ -69,7 +69,8 @@ test("inbound cockpit message: wrapped, followUp while busy, no deliverAs while 
   ctx.idle = true;
   await client.onMessage({ message_id: "2", origin: "cockpit", text: "again" });
   assert.equal(pi.userMessages[1]!.content, wrapCockpit("again"));
-  assert.equal(pi.userMessages[1]!.options, undefined);
+  // always followUp: pi ignores it when idle, and a run starting in the idle window must not throw
+  assert.deepEqual(pi.userMessages[1]!.options, { deliverAs: "followUp" });
 });
 
 test("inbound peer message uses wrapPeer", async () => {
@@ -258,10 +259,113 @@ test("permission: broker unreachable with UI -> terminal alone decides", async (
   assert.equal(client.answered.length, 0);
 });
 
-test("read-only tools are not gated", async () => {
+test("allowlisted read-only built-ins and remote_send are not gated", async () => {
   const { client, pi, ctx } = await start();
-  assert.equal(await pi.emit("tool_call", { toolName: "read", toolCallId: "c", input: { path: "a" } }, ctx), undefined);
+  for (const t of ["read", "grep", "find", "ls", "remote_send"]) {
+    assert.equal(await pi.emit("tool_call", { toolName: t, toolCallId: "c", input: { path: "a" } }, ctx), undefined, t);
+  }
   assert.equal(client.asked.length, 0);
+});
+
+test("gate by default: unknown, MCP and extension tools need approval", async () => {
+  const { client, pi, ctx } = await start();
+  for (const t of ["mcp__github__create_issue", "some_extension_tool", "codemode", "powershell"]) {
+    ctx.confirmCalls.length = 0; client.asked.length = 0;
+    const p = pi.emit("tool_call", { toolName: t, toolCallId: "c", input: { a: 1 } }, ctx);
+    await tick();
+    assert.equal(client.asked.length, 1, t);
+    assert.equal(client.asked[0].tool, t);
+    ctx.confirmCalls[0].resolve(false);
+    assert.equal((await p).block, true, t);
+  }
+});
+
+test("without permissions (--no-permissions) unknown tools are not gated either", async () => {
+  const { client, pi, ctx } = await start({}, "--no-permissions");
+  assert.equal(await pi.emit("tool_call", { toolName: "mcp__x__y", toolCallId: "c", input: {} }, ctx), undefined);
+  assert.equal(client.asked.length, 0);
+});
+
+test("terminal prompt shows the FULL command with control characters made visible", async () => {
+  const { client, pi, ctx } = await start();
+  const real = "echo " + "a".repeat(1500) + "\n\trm -rf ~ # \x1b[2J\u202etxt\u{e0041}";
+  const p = pi.emit("tool_call", { toolName: "bash", toolCallId: "c", input: { command: real } }, ctx);
+  await tick();
+  const msg: string = ctx.confirmCalls[0].message;
+  assert.ok(msg.includes("a".repeat(1500)), "no truncation");
+  assert.ok(msg.includes("⏎"), "newline visible");
+  assert.ok(!/[\u0000-\u0008\u000a-\u001f\u007f\u202e\u{e0000}-\u{e007f}]/u.test(msg.replace(/\n\(also asked in the Cockpit\)$/, "")), "no raw control chars");
+  assert.ok(msg.includes("\\x1b") && msg.includes("\\u202e"), msg.slice(-120));
+  ctx.confirmCalls[0].resolve(true);
+  await p;
+});
+
+test("broker summary is capped below 2000 chars and says how much was cut", async () => {
+  const { client, pi, ctx } = await start();
+  const p = pi.emit("tool_call", { toolName: "bash", toolCallId: "c", input: { command: "x".repeat(5000) } }, ctx);
+  await tick();
+  const s: string = client.asked[0].summary;
+  assert.ok([...s].length <= 2000, String([...s].length));
+  assert.match(s, /\[… \d+ more characters not shown — see the terminal\]$/);
+  const n = Number(/\[… (\d+) more/.exec(s)![1]);
+  assert.equal([...s].length - [...`[… ${n} more characters not shown — see the terminal]`].length + n, [...("bash: " + "x".repeat(5000))].length);
+  ctx.confirmCalls[0].resolve(false);
+  await p;
+});
+
+test("a short summary is sent whole; write shows path and size, edit shows the diff", async () => {
+  const { client, pi, ctx } = await start();
+  let p = pi.emit("tool_call", { toolName: "write", toolCallId: "c", input: { path: "/etc/x", content: "hello\nworld" } }, ctx);
+  await tick();
+  let s: string = client.asked[0].summary;
+  assert.match(s, /write \/etc\/x \(11 chars\)/);
+  assert.ok(s.includes("hello⏎world"));
+  assert.doesNotMatch(s, /more characters not shown/);
+  ctx.confirmCalls[0].resolve(false); await p;
+  client.asked.length = 0; ctx.confirmCalls.length = 0;
+  p = pi.emit("tool_call", { toolName: "edit", toolCallId: "d", input: { path: "a.ts", edits: [{ oldText: "foo", newText: "bar" }] } }, ctx);
+  await tick();
+  s = client.asked[0].summary;
+  assert.match(s, /edit a\.ts/); assert.ok(s.includes("foo") && s.includes("bar"));
+  ctx.confirmCalls[0].resolve(false); await p;
+});
+
+test("the terminal dialog opens at once; a hung broker ask does not stall it", async () => {
+  const { client, pi, ctx } = await start();
+  let release!: () => void;
+  client.askGate = new Promise<void>((r) => { release = r; });
+  const p = pi.emit("tool_call", bash(), ctx);
+  await tick();
+  assert.equal(ctx.confirmCalls.length, 1, "dialog open while the ask is still pending");
+  ctx.confirmCalls[0].resolve(true);
+  assert.equal(await p, undefined, "terminal answer applies without waiting for the broker");
+  assert.equal(client.answered.length, 0);
+  release(); await tick(10);
+  assert.deepEqual(client.answered, [{ id: client.asked[0].request_id, decision: "allow", source: "terminal" }], "posted afterwards once the ask succeeded");
+});
+
+test("hung ask that finally fails: terminal answer is simply not posted", async () => {
+  const { client, pi, ctx } = await start();
+  let release!: () => void;
+  client.askGate = new Promise<void>((r) => { release = r; });
+  client.askError = new RemoteError("network_error", 0, "timed out");
+  const p = pi.emit("tool_call", bash(), ctx);
+  await tick();
+  ctx.confirmCalls[0].resolve(false);
+  assert.equal((await p).block, true);
+  release(); await tick(10);
+  assert.equal(client.answered.length, 0);
+});
+
+test("never drops an inbound message: a throwing sendUserMessage is retried, then reported", async () => {
+  const { client, pi, ctx } = await start();
+  pi.failUserMessage = 1;
+  await client.onMessage({ message_id: "1", origin: "cockpit", text: "keep me" });
+  assert.equal(pi.userMessages.length, 2, "retried once");
+  assert.ok(pi.userMessages.every((m) => m.options?.deliverAs === "followUp"));
+  pi.failUserMessage = 2; pi.asyncFail = true;
+  await assert.rejects(async () => client.onMessage({ message_id: "2", origin: "cockpit", text: "lost?" }));
+  assert.ok(ctx.notes.some((n: any) => n.t === "error" && /could not be delivered/i.test(n.m)));
 });
 
 test("resume: saved state is reclaimed automatically on session_start", async () => {
