@@ -216,14 +216,29 @@ test("a second connect supersedes the first: one socket, handlers fire once", as
   assert.equal(b.sockets.filter((s) => s.readyState === 1).length, 0);
 });
 
-test("a pending first connect is rejected when superseded by close()", async () => {
-  const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000 } });
-  await c.register(reg);
-  b.rejectWs = 502;
-  const p = c.connect(() => {}, () => {});
-  await new Promise((r) => setTimeout(r, 60));
-  c.close();
-  await assert.rejects(p, (e: unknown) => e instanceof RemoteError && e.code === "remote_session_expired");
+test("a pending first connect settles quietly when closed or superseded (no unhandled rejection)", async () => {
+  const seen: unknown[] = [];
+  const onRej = (e: unknown) => { seen.push(e); };
+  process.on("unhandledRejection", onRej);
+  try {
+    const c = mk({ reconnect: { baseMs: 20, maxMs: 40, graceMs: 5000 } });
+    await c.register(reg);
+    b.rejectWs = 502;
+    const p1 = c.connect(() => {}, () => {});   // no catch attached anywhere
+    await new Promise((r) => setTimeout(r, 60));
+    void c.connect(() => {}, () => {});           // supersedes p1
+    await new Promise((r) => setTimeout(r, 60));
+    c.close();                                    // closes the second pending connect
+    await p1;
+    // expiry before the first open: also no rejection, reported via onExpired
+    const c2 = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 80 } });
+    await c2.register(reg);
+    let expired = 0;
+    void c2.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+    await wait(() => expired === 1);
+    await new Promise((r) => setTimeout(r, 100));
+  } finally { process.off("unhandledRejection", onRej); }
+  assert.deepEqual(seen, []);
 });
 
 test("heartbeat: a connection whose pongs stop is dropped and re-established", async () => {

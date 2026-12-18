@@ -1,11 +1,11 @@
 /**
  * Text injected into the agent's conversation. The broker delivers the raw body; the plugin
  * wraps it here. Escaping scheme (one, documented in the README):
- *  - control characters other than \n and \t are removed, and so are all Unicode format
- *    characters (\p{Cf}: zero-width, BOM, bidi controls, ...); U+2028/2029 become \n;
- *  - every body line that, after NFKC folding, optional blanks (\s, \p{Zs}) and case folding,
- *    starts with `[SessionWeave` gets a backslash at the start of the line content, so a body
- *    can never forge a header line (full-width brackets and case variants included);
+ *  - the body is kept intact except: C0/C1 control characters other than \n and \t are removed,
+ *    U+2028/2029 become \n (ZWJ emoji, ZWNJ scripts etc. are untouched);
+ *  - detection uses a folded copy of each body line (NFKD, lower case, with format, combining,
+ *    space and default-ignorable/filler code points removed). If the folded line contains
+ *    `[sessionweave` ANYWHERE, the line is escaped by prefixing it with a backslash;
  *  - header fields: from_rsid must be a valid remote session id (else `unknown`); from_label is
  *    restricted to [A-Za-z0-9 ._·-] (anything else becomes `_`), at most 80 characters.
  */
@@ -17,19 +17,20 @@ function stripControl(s: string): string {
   return s
     .replace(/[\u2028\u2029]/g, "\n")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
-    .replace(/\p{Cf}/gu, "");
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+}
+
+const INVISIBLE = /[\p{Cf}\p{M}\p{Zs}\s\p{Default_Ignorable_Code_Point}\u3164\u115f\u1160\uffa0\u2800\u180e\u034f]/gu;
+
+/** Folded form used only to detect marker look-alikes. */
+export function fold(line: string): string {
+  return line.normalize("NFKD").toLowerCase().replace(INVISIBLE, "").normalize("NFKD").replace(INVISIBLE, "");
 }
 
 export function escapeBody(text: string): string {
   return stripControl(String(text))
     .split("\n")
-    .map((line) => {
-      const folded = line.normalize("NFKC").replace(/^[\s\p{Zs}]+/u, "").toLowerCase();
-      if (!folded.startsWith("[sessionweave")) return line;
-      const lead = /^[\s\p{Zs}]*/u.exec(line)![0];
-      return `${lead}\\${line.slice(lead.length)}`;
-    })
+    .map((line) => (fold(line).includes("[sessionweave") ? `\\${line}` : line))
     .join("\n");
 }
 

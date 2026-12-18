@@ -26,10 +26,11 @@ Plugins for pi, opencode and Claude Code are added next to it.
 
 ## Security notes for plugin authors
 
-- **Injected text.** The body of a Cockpit or peer message is untrusted. The wrappers remove control characters other than newline and tab and all Unicode format characters (zero-width, BOM, bidi controls), and put a backslash in front of any body line that, after NFKC folding, blanks and case folding, starts with `[SessionWeave` (so full-width brackets, NBSP, ZWSP or mixed case cannot forge a header). In the peer header `from_rsid` must be a valid `rs-` id (else `unknown`) and `from_label` is limited to `[A-Za-z0-9 ._·-]`, 80 characters.
+- **Injected text.** The body of a Cockpit or peer message is untrusted. The wrappers keep the text intact (ZWJ emoji and ZWNJ scripts survive) except that C0/C1 control characters other than newline and tab are removed and U+2028/2029 become newlines. For detection only, each body line is folded (NFKD, lower case, format, combining, space, default-ignorable and filler code points removed); if the folded line contains `[sessionweave` anywhere, the whole line is escaped by prefixing a backslash. In the peer header `from_rsid` must be a valid `rs-` id (else `unknown`) and `from_label` is limited to `[A-Za-z0-9 ._·-]`, 80 characters.
 - **No re-posting of injected messages.** The broker writes each delivered message into the transcript itself (role `user`, with its origin). Plugins mirror only the agent's own conversation: prompts the user typed, assistant text and tool summaries. Never post a message you injected, or it shows twice.
 - The account token is never logged and never appears in error messages.
 
 License: Apache-2.0.
 
 `scripts/live-smoke.mjs` is a manual end-to-end check against a real broker in account mode (`SW_URL`, `SW_ACCOUNT_TOKEN`); it is not part of `npm test`. The client sends a WebSocket ping every 30 s and treats a missing pong within 10 s as a dropped connection.
+`RemoteClient.connect()` never rejects: if it is closed, superseded by another `connect()` or expires before the first open, it just resolves (expiry is reported through `onExpired`), so a host process never sees an unhandled rejection.

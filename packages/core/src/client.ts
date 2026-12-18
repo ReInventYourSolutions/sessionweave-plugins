@@ -87,7 +87,7 @@ export class RemoteClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private hbTimer: ReturnType<typeof setInterval> | null = null;
   private gen = 0;
-  private abortPending: ((e: RemoteError) => void) | null = null;
+  private abortPending: (() => void) | null = null;
 
   constructor(opts: RemoteClientOptions) {
     this.base = opts.brokerUrl.replace(/\/+$/, "");
@@ -123,8 +123,9 @@ export class RemoteClient {
 
   /**
    * Open the events WebSocket and keep it open (reconnect with backoff, staying inside the broker's
-   * offline grace). Resolves at the first successful connection; rejects (RemoteError
-   * `remote_session_expired`) if the session expires before that. Duplicate deliveries (same
+   * offline grace). Resolves at the first successful connection, or when the connect is
+   * closed, superseded by another connect() or expires first (it never rejects; use onState /
+   * onExpired, or check remoteSessionId state, to tell the cases apart). Duplicate deliveries (same
    * message_id, e.g. a replay after reconnect) are suppressed; each event is acked after its handler returns.
    */
   connect(
@@ -136,18 +137,20 @@ export class RemoteClient {
     this.close();
     this.closed = false;
     const gen = ++this.gen;
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<void>((resolve) => {
       let first = true;
-      this.abortPending = (e) => { if (first) { first = false; reject(e); } };
+      // connect() never rejects (a host process must not see an unhandled rejection): a superseded
+      // or closed pending connect simply settles; expiry is reported through onExpired.
+      this.abortPending = () => { if (first) { first = false; resolve(); } };
       let disconnectedAt = Date.now();
       let attempt = 0;
       let refusals = 0;
       let online = false;
 
-      const expire = (why: string) => {
+      const expire = (_why: string) => {
         if (this.closed || gen !== this.gen) return;
         this.close();
-        if (first) { first = false; reject(new RemoteError("remote_session_expired", 0, why)); }
+        if (first) { first = false; resolve(); }
         handlers.onExpired?.();
       };
       const dropped = () => {
@@ -215,7 +218,7 @@ export class RemoteClient {
   close(): void {
     this.closed = true;
     this.gen++;
-    this.abortPending?.(new RemoteError("remote_session_expired", 0, "connection closed"));
+    this.abortPending?.();
     this.abortPending = null;
     if (this.hbTimer) { clearInterval(this.hbTimer); this.hbTimer = null; }
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
