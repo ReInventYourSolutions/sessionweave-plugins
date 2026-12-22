@@ -17148,6 +17148,31 @@ function brokerSummary(full) {
   return `${chars.slice(0, SUMMARY_HEAD).join("")}[\u2026 ${omitted} characters omitted \u2014 see the terminal \u2026]${chars.slice(chars.length - SUMMARY_TAIL).join("")}`;
 }
 
+// ../core/src/command.ts
+var RESERVED_WORDS = ["on", "start", "off", "stop", "status", "help"];
+var COMMAND_HELP = "Usage: [name] [--no-permissions] turns remote control on for this session (name is optional).\noff (or stop) ends it; status shows the ID and state without changing anything.\non turns it on without a name; help shows this text.";
+function parseCommand(args) {
+  const tokens = args.trim().split(/\s+/).filter(Boolean);
+  const first = tokens[0]?.toLowerCase();
+  if (first === "off" || first === "stop") return { action: "off" };
+  if (first === "status") return { action: "status" };
+  if (first === "help" || first === "--help" || first === "-h") return { action: "help" };
+  let permissions = true;
+  let name;
+  const rest = first === "on" || first === "start" ? tokens.slice(1) : tokens;
+  for (const t of rest) {
+    if (t === "--no-permissions") {
+      permissions = false;
+      continue;
+    }
+    if (t.startsWith("-")) return { action: "error", message: `Unknown option ${t}. ${COMMAND_HELP}` };
+    if (RESERVED_WORDS.includes(t.toLowerCase())) return { action: "error", message: `"${t}" is a command word, not a session name. ${COMMAND_HELP}` };
+    if (name !== void 0) return { action: "error", message: `Unexpected text "${t}": a session name is one word. ${COMMAND_HELP}` };
+    name = t;
+  }
+  return { action: "on", ...name !== void 0 ? { name } : {}, permissions };
+}
+
 // ../../node_modules/zod/v3/external.js
 var external_exports = {};
 __export(external_exports, {
@@ -22970,13 +22995,6 @@ var ARM_TTL_MS = 6e4;
 var CMD_NAME = "(?:sessionweave:(?:remote-session-control|remote)|remote-session-control)";
 var OWNER_CMD = new RegExp(`^\\s*\\/${CMD_NAME}(?:[ \\t]+([^\\n]*))?\\s*$`);
 var OWN_CMD_PREFIX = new RegExp(`^\\s*\\/${CMD_NAME}(?:\\s|$)`);
-function parseOwnerCommand(args) {
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
-  const first = tokens[0]?.toLowerCase();
-  if (first === "off" || first === "stop") return { action: "off", permissions: true };
-  if (first === "status") return { action: "status", permissions: true };
-  return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
-}
 var ELISION = /⋯[^⋯]*elided[^⋯]*⋯/;
 var OLD_CAP = 200;
 var isTruncated = (preview) => ELISION.test(preview) || preview.length >= OLD_CAP - 5 && preview.length <= OLD_CAP + 1 && /…\s*$/.test(preview);
@@ -23049,9 +23067,10 @@ function createChannel(deps) {
   const now = () => (deps.now ?? Date.now)();
   const resumeTried = /* @__PURE__ */ new Set();
   const watches = /* @__PURE__ */ new Set();
-  let unseenCount = 0;
+  const warned = /* @__PURE__ */ new Set();
   let busy = false;
-  let lastHookAt = 0;
+  let cmdError = null;
+  let lateSink = null;
   let initialized = () => {
   };
   const initDone = new Promise((r) => {
@@ -23071,6 +23090,9 @@ function createChannel(deps) {
     if (pushed.size > REMEMBER_MAX) pushed.delete(pushed.values().next().value);
   };
   const lossNote = (id) => `[SessionWeave \xB7 Claude Code gives no sign of having received this message${id ? ` (${id})` : ""}. If its startup banner says channels are blocked by org policy, Cockpit messages will not arrive until an org admin sets channelsEnabled: true. Remote control itself is still on.]`;
+  lateSink = (w) => {
+    if (sess?.active) note(sess, `[SessionWeave \xB7 message ${w.messageId} was received by Claude Code after all: the earlier warning no longer applies.]`);
+  };
   const jsonBody = (t) => JSON.stringify(t).slice(1, -1);
   const clearWatch = (w) => {
     if (w.timer) clearTimeout(w.timer);
@@ -23082,20 +23104,38 @@ function createChannel(deps) {
   }
   function markSeen(text) {
     for (const w of [...watches]) if (seen(w, text)) clearWatch(w);
+    for (const w of [...warned]) if (seen(w, text)) lateSign(w);
+  }
+  const unseenCount = () => warned.size;
+  function lateSign(w) {
+    warned.delete(w);
+    lateSink?.(w);
+  }
+  function dropWatches() {
+    for (const w of [...watches]) clearWatch(w);
+    warned.clear();
+  }
+  const transcriptText = () => {
+    const path = deps.readCurrent()?.transcript_path;
+    if (!path) return null;
+    try {
+      return deps.readTranscript?.(path) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  function recheckWarned() {
+    if (warned.size === 0) return;
+    const text = transcriptText();
+    if (text === null) return;
+    for (const w of [...warned]) if (seen(w, text)) lateSign(w);
   }
   function verify(s, w) {
-    const path = deps.readCurrent()?.transcript_path;
-    let text = null;
-    if (path) {
-      try {
-        text = deps.readTranscript?.(path) ?? null;
-      } catch {
-        text = null;
-      }
-    }
     clearWatch(w);
+    if (deps.readCurrent()?.session_id !== s.sessionId) return;
+    const text = transcriptText();
     if (text === null || seen(w, text)) return;
-    unseenCount++;
+    warned.add(w);
     note(s, lossNote(w.messageId));
     deps.log(`Claude Code gave no sign of having received message ${w.messageId}`);
   }
@@ -23104,7 +23144,7 @@ function createChannel(deps) {
     w.timer = setTimeout(() => {
       w.timer = null;
       if (!s.active || !watches.has(w)) return;
-      if (busy && now() - lastHookAt < (deps.busyStaleMs ?? 12e4)) {
+      if (busy || pendingPerms.size > 0) {
         armWatch(s, w);
         return;
       }
@@ -23125,7 +23165,7 @@ function createChannel(deps) {
     try {
       await initDone;
       await server.notification({ method: "notifications/claude/channel", params: { content, meta } });
-      if (deps.readTranscript) watch(s, { messageId: meta.message_id, content, timer: null });
+      if (deps.readTranscript && s.active) watch(s, { messageId: meta.message_id, content, timer: null });
     } catch (e) {
       pushed.delete(content);
       const why = errText(e);
@@ -23225,8 +23265,7 @@ ${visible(params.input_preview)}` : "");
     pendingPerms.clear();
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    for (const w of [...watches]) clearWatch(w);
-    unseenCount = 0;
+    dropWatches();
     busy = false;
   }
   function stopped(s, reason) {
@@ -23300,14 +23339,20 @@ ${resumeCommand(cur.session_id)}`;
     if (action === "status") {
       if (!s) return { text: (stoppedStatus ? `${stoppedStatus}
 ` : "") + "Remote control is not on in this session. Use /sessionweave:remote [name] to start it." };
-      const unseen = unseenCount > 0 ? `
-Warning: Claude Code gave no sign of having received ${unseenCount} message${unseenCount === 1 ? "" : "s"} from the Cockpit or peers. If its startup banner says channels are blocked by org policy, they will not arrive until an org admin sets channelsEnabled: true.` : "";
+      recheckWarned();
+      const n = unseenCount();
+      const unseen = n > 0 ? `
+Warning: Claude Code gave no sign of having received ${n} message${n === 1 ? "" : "s"} from the Cockpit or peers. If its startup banner says channels are blocked by org policy, they will not arrive until an org admin sets channelsEnabled: true.` : "";
       return { text: `Remote control is on: this session is @${s.client.remoteSessionId}; inbound ${s.inbound ? "on" : "OFF (outbound only)"}; permission relay ${s.permissionsOn ? "on" : "off"}.${unseen}` };
     }
+    if (action === "help") return { text: COMMAND_HELP };
     if (action !== "on" && action !== "off") return { text: `Unknown action ${JSON.stringify(action)}: use on, off or status.`, isError: true };
     const arm = armed;
     armed = null;
+    const bad = cmdError;
+    cmdError = null;
     const cur0 = deps.readCurrent();
+    if (bad && bad.expires >= now() && cur0 && cur0.session_id === bad.sessionId) return { text: bad.text, isError: true };
     if (!cur0) return { text: "Could not determine this Claude Code session id: the SessionStart hook has not written it yet. Check that the sessionweave plugin is enabled (run /plugin) and restart Claude Code.", isError: true };
     if (!arm || arm.expires < now() || arm.action !== action || cur0.session_id !== arm.sessionId) {
       return {
@@ -23432,21 +23477,24 @@ Warning: Claude Code gave no sign of having received ${unseenCount} message${uns
   async function handleHook(req) {
     if (req.op === "session_start") {
       const cur = deps.readCurrent();
+      if (sess && sess.sessionId !== req.session_id) {
+        dropWatches();
+        busy = false;
+      }
       if (cur && cur.session_id === req.session_id) void resumeIfSaved({ ...cur, source: req.source ?? cur.source });
       return pass;
     }
     if (req.op === "prompt" && typeof req.prompt === "string" && !/^\s*<channel[\s>]/.test(req.prompt) && ![...pushed].some((p) => req.prompt.includes(p))) {
       const m2 = OWNER_CMD.exec(req.prompt);
       if (m2) {
-        const o = parseOwnerCommand(m2[1] ?? "");
+        const o = parseCommand(m2[1] ?? "");
         const cur = deps.readCurrent();
-        if (o.action !== "status" && cur && cur.session_id === req.session_id) {
-          armed = { sessionId: req.session_id, action: o.action, name: o.name, permissions: o.permissions, expires: now() + ARM_TTL_MS };
+        if (cur && cur.session_id === req.session_id) {
+          if (o.action === "error") cmdError = { sessionId: req.session_id, text: o.message, expires: now() + ARM_TTL_MS };
+          else if (o.action === "on") armed = { sessionId: req.session_id, action: "on", name: o.name, permissions: o.permissions, expires: now() + ARM_TTL_MS };
+          else if (o.action === "off") armed = { sessionId: req.session_id, action: "off", permissions: true, expires: now() + ARM_TTL_MS };
         }
-        if (live()) {
-          busy = true;
-          lastHookAt = now();
-        }
+        if (live()) busy = true;
         return pass;
       }
     }
@@ -23460,11 +23508,11 @@ Warning: Claude Code gave no sign of having received ${unseenCount} message${uns
       return pass;
     }
     if (req.op === "mirror") {
-      lastHookAt = now();
       if (req.turn_end) {
         busy = false;
         for (const w of watches) armWatch(s, w);
-      }
+        recheckWarned();
+      } else if (req.tool) busy = true;
       if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input, req.tool.failed === true);
       if (req.turn_end) settleOpen(s);
       post(s, req.entries);
@@ -23474,7 +23522,6 @@ Warning: Claude Code gave no sign of having received ${unseenCount} message${uns
     const text = req.prompt;
     const wasBusy = busy;
     busy = true;
-    lastHookAt = now();
     markSeen(text);
     if (/^\s*<channel[\s>]/.test(text)) return pass;
     for (const p of pushed) if (text.includes(p)) return pass;

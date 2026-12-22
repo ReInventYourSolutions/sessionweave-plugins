@@ -930,13 +930,86 @@ test("a late sign (the transcript gets the message before the check) cancels the
   assert.equal(notes(s).length, 0);
 });
 
-test("a busy flag that never clears (an interrupted turn sends no Stop) does not hide a loss forever", async () => {
-  const s = await setup({ transcript: "{}\n", lossGraceMs: 20, busyStaleMs: 60 });
+test("a busy flag that never clears (an interrupted turn sends no Stop): we cannot tell, so no warning", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 20 });
   await on(s);
   await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "go" });
   await s.clients[0]!.onMessage(MSG);
-  await tick(200);
+  await tick(250);
+  assert.equal(notes(s).length, 0);
+});
+
+test("a tool hook counts as busy until Stop", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 20 });
+  await on(s);
+  await s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], tool: { name: "Bash", input: {} } });
+  await s.clients[0]!.onMessage(MSG);
+  await tick(120);
+  assert.equal(notes(s).length, 0);
+  await s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], turn_end: true });
+  await tick(100);
   assert.equal(notes(s).length, 1);
+});
+
+test("a pending permission request counts as busy: no warning while the owner is asked", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 20 });
+  await on(s);
+  await s.client.notification({ method: "notifications/claude/channel/permission_request", params: { request_id: "abcde", tool_name: "Bash", description: "d", input_preview: "{}" } });
+  await tick();
+  await s.clients[0]!.onMessage(MSG);
+  await tick(150);
+  assert.equal(notes(s).length, 0);
+});
+
+test("/clear (another session id) drops the pending watches without a note", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 40 });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  s.setCurrent({ session_id: "sess-2", transcript_path: "/t2.jsonl", cwd: "/work/proj", source: "clear", claude_pid: 4242 });
+  await s.ch.handleHook({ op: "session_start", session_id: "sess-2", source: "clear" });
+  await tick(150);
+  assert.equal(notes(s).length, 0);
+});
+
+test("a sign that arrives after the warning clears it in status and posts one 'received after all' note", async () => {
+  let text = "{}\n";
+  const s = await setup({ transcript: () => text, lossGraceMs: 20 });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await tick(100);
+  assert.equal(notes(s).length, 1);
+  assert.match((await s.call("remote_control", { action: "status" })).text, /no sign of having received 1 /);
+  text = `{"x":"message_id=\\"m1\\""}`;
+  assert.doesNotMatch((await s.call("remote_control", { action: "status" })).text, /no sign/);
+  assert.equal(notes(s).length, 2);
+  assert.match(notes(s)[1].text, /received by Claude Code after all/);
+  await s.call("remote_control", { action: "status" });
+  assert.equal(notes(s).length, 2, "once");
+});
+
+test("a message pushed and then `off` leaves no watch behind", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 20 });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await on(s, "/sessionweave:remote off", { action: "off" });
+  await tick(100);
+  assert.equal(notes(s).length, 0);
+});
+
+test("reserved words: `on` has no name, `status` and `help` never register, an unknown flag is an error", async () => {
+  const s = await setup();
+  assert.equal((await on(s, "/sessionweave:remote on")).isError, false);
+  assert.equal(s.clients[0]!.registered[0].name, undefined);
+  await on(s, "/sessionweave:remote off", { action: "off" });
+  const h = await s.call("remote_control", { action: "help" });
+  assert.match(h.text, /Usage:/);
+  for (const bad of ["/sessionweave:remote --verbose", "/sessionweave:remote mine extra"]) {
+    const r = await on(s, bad);
+    assert.equal(r.isError, true, bad);
+    assert.match(r.text, /Usage:/);
+  }
+  assert.equal(s.clients.length, 1, "nothing registered");
+  assert.equal((await on(s, "/sessionweave:remote status", { action: "on" })).isError, true, "status never arms on");
 });
 
 test("a record of a message the owner sent (remote.sent) is not watched", async () => {

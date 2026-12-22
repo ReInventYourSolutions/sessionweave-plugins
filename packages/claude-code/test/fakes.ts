@@ -59,7 +59,6 @@ export interface Opts {
   /** Text of the Claude Code transcript file (null = unreadable); a function is read on every check. */
   transcript?: string | null | (() => string | null);
   lossGraceMs?: number;
-  busyStaleMs?: number;
   loadConfig?: () => { brokerUrl: string; accountToken: string };
 }
 
@@ -84,7 +83,6 @@ export async function setup(o: Opts = {}) {
     ...(o.loadConfig ? { loadConfig: o.loadConfig } : {}),
     ...(o.transcript !== undefined ? { readTranscript: () => (typeof o.transcript === "function" ? o.transcript() : o.transcript ?? null) } : {}),
     lossGraceMs: o.lossGraceMs ?? 30,
-    ...(o.busyStaleMs ? { busyStaleMs: o.busyStaleMs } : {}),
   };
   const ch = createChannel(deps);
   const client = new Client({ name: "claude-code-fake", version: "0" }, { capabilities: {} });

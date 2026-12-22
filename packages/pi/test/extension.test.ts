@@ -615,3 +615,24 @@ test("a failed background auto-resume is reported through notify, never thrown",
   await tick(30);
   assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("network_error")));
 });
+
+test("reserved words: `status` changes nothing, `help` shows usage, `on` has no name, an unknown flag is an error", async () => {
+  const s = setup();
+  createExtension(s.pi as any, s.deps as any);
+  const cmd = (a: string) => s.pi.commands.get("remote-session-control").handler(a, s.ctx);
+  await cmd("status");
+  assert.equal(s.clients.length, 0, "status never registers");
+  assert.ok(s.ctx.notes.some((n: any) => /not on/i.test(n.m)));
+  await cmd("help");
+  assert.ok(s.ctx.notes.some((n: any) => /Usage:/.test(n.m)));
+  await cmd("--verbose");
+  await cmd("mine extra");
+  assert.equal(s.clients.length, 0);
+  assert.ok(s.ctx.notes.filter((n: any) => n.t === "error" && /Usage:/.test(n.m)).length >= 2);
+  await cmd("on");
+  assert.equal(s.clients.length, 1);
+  assert.equal(s.clients[0]!.registered[0].name, undefined);
+  await cmd("status");
+  assert.ok(s.ctx.notes.some((n: any) => /rs-aaaa/.test(n.m) && /inbound on/.test(n.m) && /permission/i.test(n.m)));
+  assert.equal(s.clients.length, 1);
+});

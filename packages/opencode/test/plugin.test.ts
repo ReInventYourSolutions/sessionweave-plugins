@@ -594,3 +594,21 @@ test("resume sends the saved id as previousId together with the reclaim token", 
   assert.equal(r.reclaimToken, "rt-old");
   assert.equal(r.previousId, "rs-server-b");
 });
+
+test("reserved words: `status` changes nothing, `help` shows usage, `on` has no name, an unknown flag is an error", async () => {
+  const { clients, cmd, oc } = await boot();
+  await cmd(S1, "status");
+  assert.equal(clients.length, 0, "status never registers");
+  assert.ok(shown(oc).some((x) => /not on/i.test(x)));
+  await cmd(S1, "help");
+  assert.ok(shown(oc).some((x) => /Usage:/.test(x)));
+  await cmd(S1, "--verbose");
+  await cmd(S1, "mine extra");
+  assert.equal(clients.length, 0);
+  await cmd(S1, "on");
+  assert.equal(clients.length, 1);
+  assert.equal(clients[0]!.registered[0].name, undefined);
+  await cmd(S1, "status");
+  assert.ok(shown(oc).some((x) => /rs-aaaa/.test(x) && /inbound on/.test(x)));
+  assert.equal(clients.length, 1);
+});

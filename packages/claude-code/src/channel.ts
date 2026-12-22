@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
-  ConfigError, RemoteClient, RemoteError, brokerSummary, clearState, isRemoteSessionId, loadState, parseMention, saveState, visible,
+  COMMAND_HELP, ConfigError, RemoteClient, RemoteError, brokerSummary, clearState, isRemoteSessionId, loadState, parseCommand, parseMention, saveState, visible,
   wrapInbound, wrapRemoteSent, wrapSent,
   type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
@@ -31,8 +31,6 @@ export interface ChannelDeps {
   readTranscript?(path: string): string | null;
   /** After a pushed message: how long after the turn ends to wait for a sign that Claude received it (default 20 s). */
   lossGraceMs?: number;
-  /** A "busy" state with no hook activity for this long counts as idle (an interrupted turn sends no Stop). Default 120 s. */
-  busyStaleMs?: number;
 }
 
 
@@ -93,16 +91,10 @@ const OWNER_CMD = new RegExp(`^\\s*\\/${CMD_NAME}(?:[ \\t]+([^\\n]*))?\\s*$`);
 const OWN_CMD_PREFIX = new RegExp(`^\\s*\\/${CMD_NAME}(?:\\s|$)`);
 
 type Action = "on" | "off";
+/** The owner's typed command was malformed: `on`/`off` answer with this text instead of acting. */
+interface CmdError { sessionId: string; text: string; expires: number }
 interface Arm { sessionId: string; action: Action; name?: string; permissions: boolean; expires: number }
 interface Pend { tool: string; preview: string; ask: Promise<boolean>; /** a tool of this name ran after the request: its outcome is unknown unless matched exactly */ ran: boolean }
-
-function parseOwnerCommand(args: string): { action: Action | "status"; name?: string; permissions: boolean } {
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
-  const first = tokens[0]?.toLowerCase();
-  if (first === "off" || first === "stop") return { action: "off", permissions: true };
-  if (first === "status") return { action: "status", permissions: true };
-  return { action: "on", name: tokens.find((t) => !t.startsWith("--")), permissions: !tokens.includes("--no-permissions") };
-}
 
 // Claude Code's truncation forms: the elision marker (any count, any spacing) and the old 200-unit trailing-ellipsis cut
 // of clients before 2.1.211. A truncated preview is never comparable (R16): its request can only become unknown.
@@ -178,9 +170,10 @@ export function createChannel(deps: ChannelDeps) {
   // Did Claude Code receive what we pushed? (A channel it silently dropped gives no error.)
   interface Watch { messageId: string; content: string; timer: ReturnType<typeof setTimeout> | null }
   const watches = new Set<Watch>();
-  let unseenCount = 0;
-  let busy = false;
-  let lastHookAt = 0;
+  const warned = new Set<Watch>(); // warned about; kept so a late sign can take the warning back
+  let busy = false; // a typed prompt or a tool hook until Stop (an interrupted turn sends no Stop: then we cannot tell, and say nothing)
+  let cmdError: CmdError | null = null;
+  let lateSink: ((w: Watch) => void) | null = null;
   let initialized: () => void = () => {};
   const initDone = new Promise<void>((r) => { initialized = r; });
   server.oninitialized = () => initialized();
@@ -202,6 +195,7 @@ export function createChannel(deps: ChannelDeps) {
     `[SessionWeave · Claude Code gives no sign of having received this message${id ? ` (${id})` : ""}. ` +
     "If its startup banner says channels are blocked by org policy, Cockpit messages will not arrive until an org admin sets channelsEnabled: true. " +
     "Remote control itself is still on.]";
+  lateSink = (w) => { if (sess?.active) note(sess, `[SessionWeave · message ${w.messageId} was received by Claude Code after all: the earlier warning no longer applies.]`); };
   const jsonBody = (t: string) => JSON.stringify(t).slice(1, -1);
   const clearWatch = (w: Watch) => { if (w.timer) clearTimeout(w.timer); w.timer = null; watches.delete(w); };
   /** A prompt or the transcript carries the pushed message: Claude Code received it. */
@@ -210,14 +204,30 @@ export function createChannel(deps: ChannelDeps) {
   }
   function markSeen(text: string): void {
     for (const w of [...watches]) if (seen(w, text)) clearWatch(w);
+    for (const w of [...warned]) if (seen(w, text)) lateSign(w);
+  }
+  const unseenCount = () => warned.size;
+  function lateSign(w: Watch): void { warned.delete(w); lateSink?.(w); }
+  function dropWatches(): void { for (const w of [...watches]) clearWatch(w); warned.clear(); }
+  const transcriptText = (): string | null => {
+    const path = deps.readCurrent()?.transcript_path;
+    if (!path) return null;
+    try { return deps.readTranscript?.(path) ?? null; } catch { return null; }
+  };
+  /** Warned messages whose sign showed up since: take the warning back (the transcript may be written late). */
+  function recheckWarned(): void {
+    if (warned.size === 0) return;
+    const text = transcriptText();
+    if (text === null) return;
+    for (const w of [...warned]) if (seen(w, text)) lateSign(w);
   }
   function verify(s: Sess, w: Watch): void {
-    const path = deps.readCurrent()?.transcript_path;
-    let text: string | null = null;
-    if (path) { try { text = deps.readTranscript?.(path) ?? null; } catch { text = null; } }
     clearWatch(w);
+    // /clear or another session id: this watch belongs to the old conversation, its transcript is not the one to read.
+    if (deps.readCurrent()?.session_id !== s.sessionId) return;
+    const text = transcriptText();
     if (text === null || seen(w, text)) return; // unreadable: nothing to judge by
-    unseenCount++;
+    warned.add(w);
     note(s, lossNote(w.messageId));
     deps.log(`Claude Code gave no sign of having received message ${w.messageId}`);
   }
@@ -226,9 +236,8 @@ export function createChannel(deps: ChannelDeps) {
     w.timer = setTimeout(() => {
       w.timer = null;
       if (!s.active || !watches.has(w)) return;
-      // Busy: the message is queued behind the running turn. Wait for the turn to end (an interrupted turn sends
-      // no Stop, so a busy state with no hook activity for a long time counts as idle).
-      if (busy && now() - lastHookAt < (deps.busyStaleMs ?? 120_000)) { armWatch(s, w); return; }
+      // Busy (a turn runs, or a permission prompt waits for the owner): the message is queued behind it. Wait.
+      if (busy || pendingPerms.size > 0) { armWatch(s, w); return; }
       verify(s, w);
     }, deps.lossGraceMs ?? 20_000);
     w.timer.unref?.();
@@ -249,7 +258,7 @@ export function createChannel(deps: ChannelDeps) {
     try {
       await initDone;
       await server.notification({ method: "notifications/claude/channel", params: { content, meta } });
-      if (deps.readTranscript) watch(s, { messageId: meta.message_id!, content, timer: null });
+      if (deps.readTranscript && s.active) watch(s, { messageId: meta.message_id!, content, timer: null });
     } catch (e) {
       pushed.delete(content);
       const why = errText(e);
@@ -358,8 +367,7 @@ export function createChannel(deps: ChannelDeps) {
     pendingPerms.clear();
     for (const t of timers) clearTimeout(t);
     timers.clear();
-    for (const w of [...watches]) clearWatch(w);
-    unseenCount = 0;
+    dropWatches();
     busy = false;
   }
 
@@ -425,16 +433,22 @@ export function createChannel(deps: ChannelDeps) {
     const s = live();
     if (action === "status") {
       if (!s) return { text: (stoppedStatus ? `${stoppedStatus}\n` : "") + "Remote control is not on in this session. Use /sessionweave:remote [name] to start it." };
-      const unseen = unseenCount > 0
-        ? `\nWarning: Claude Code gave no sign of having received ${unseenCount} message${unseenCount === 1 ? "" : "s"} from the Cockpit or peers. ` +
+      recheckWarned();
+      const n = unseenCount();
+      const unseen = n > 0
+        ? `\nWarning: Claude Code gave no sign of having received ${n} message${n === 1 ? "" : "s"} from the Cockpit or peers. ` +
           "If its startup banner says channels are blocked by org policy, they will not arrive until an org admin sets channelsEnabled: true."
         : "";
       return { text: `Remote control is on: this session is @${s.client.remoteSessionId}; inbound ${s.inbound ? "on" : "OFF (outbound only)"}; permission relay ${s.permissionsOn ? "on" : "off"}.${unseen}` };
     }
+    if (action === "help") return { text: COMMAND_HELP };
     if (action !== "on" && action !== "off") return { text: `Unknown action ${JSON.stringify(action)}: use on, off or status.`, isError: true };
     const arm = armed;
     armed = null; // single use, whatever happens next
+    const bad = cmdError;
+    cmdError = null;
     const cur0 = deps.readCurrent();
+    if (bad && bad.expires >= now() && cur0 && cur0.session_id === bad.sessionId) return { text: bad.text, isError: true };
     if (!cur0) return { text: "Could not determine this Claude Code session id: the SessionStart hook has not written it yet. Check that the sessionweave plugin is enabled (run /plugin) and restart Claude Code.", isError: true };
     if (!arm || arm.expires < now() || arm.action !== action || cur0.session_id !== arm.sessionId) {
       return {
@@ -556,6 +570,7 @@ export function createChannel(deps: ChannelDeps) {
   async function handleHook(req: HookRequest): Promise<HookReply> {
     if (req.op === "session_start") {
       const cur = deps.readCurrent();
+      if (sess && sess.sessionId !== req.session_id) { dropWatches(); busy = false; } // /clear: a new conversation
       if (cur && cur.session_id === req.session_id) void resumeIfSaved({ ...cur, source: req.source ?? cur.source });
       return pass;
     }
@@ -563,12 +578,14 @@ export function createChannel(deps: ChannelDeps) {
     if (req.op === "prompt" && typeof req.prompt === "string" && !/^\s*<channel[\s>]/.test(req.prompt) && ![...pushed].some((p) => req.prompt.includes(p))) {
       const m = OWNER_CMD.exec(req.prompt);
       if (m) {
-        const o = parseOwnerCommand(m[1] ?? "");
+        const o = parseCommand(m[1] ?? "");
         const cur = deps.readCurrent();
-        if (o.action !== "status" && cur && cur.session_id === req.session_id) {
-          armed = { sessionId: req.session_id, action: o.action, name: o.name, permissions: o.permissions, expires: now() + ARM_TTL_MS };
+        if (cur && cur.session_id === req.session_id) {
+          if (o.action === "error") cmdError = { sessionId: req.session_id, text: o.message, expires: now() + ARM_TTL_MS };
+          else if (o.action === "on") armed = { sessionId: req.session_id, action: "on", name: o.name, permissions: o.permissions, expires: now() + ARM_TTL_MS };
+          else if (o.action === "off") armed = { sessionId: req.session_id, action: "off", permissions: true, expires: now() + ARM_TTL_MS };
         }
-        if (live()) { busy = true; lastHookAt = now(); } // the command starts a turn
+        if (live()) busy = true; // the command starts a turn
         return pass;
       }
     }
@@ -578,8 +595,8 @@ export function createChannel(deps: ChannelDeps) {
       return pass;
     }
     if (req.op === "mirror") {
-      lastHookAt = now();
-      if (req.turn_end) { busy = false; for (const w of watches) armWatch(s, w); } // the grace starts when the turn ends
+      if (req.turn_end) { busy = false; for (const w of watches) armWatch(s, w); recheckWarned(); } // the grace starts when the turn ends
+      else if (req.tool) busy = true; // a tool hook means a turn is running; only Stop ends it
       if (req.tool && typeof req.tool.name === "string") toolFinished(s, req.tool.name, req.tool.input, req.tool.failed === true);
       if (req.turn_end) settleOpen(s);
       post(s, req.entries);
@@ -590,7 +607,7 @@ export function createChannel(deps: ChannelDeps) {
     // What this server pushed is already in the broker transcript (the broker wrote it when it delivered it),
     // and is not the user typing: it must not settle permission requests either.
     const wasBusy = busy;
-    busy = true; lastHookAt = now(); // a prompt starts a turn (a blocked @rs- line below does not)
+    busy = true; // a prompt starts a turn (a blocked @rs- line below does not)
     markSeen(text); // a prompt that carries a pushed message is the sign that Claude Code received it
     if (/^\s*<channel[\s>]/.test(text)) return pass;
     for (const p of pushed) if (text.includes(p)) return pass;

@@ -3,9 +3,9 @@ import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  RemoteClient, RemoteError, brokerSummary, clearState, displayTool, isOwnRemoteTool, loadConfig, loadState, parseMention, saveState,
+  RemoteClient, RemoteError, COMMAND_HELP, brokerSummary, clearState, displayTool, isOwnRemoteTool, loadConfig, loadState, parseCommand, parseMention, saveState,
   visible, wrapInbound, wrapRemoteSent, wrapSent,
-  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
+  type Command, type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 import { Type } from "typebox";
 
@@ -88,6 +88,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
   let active = false;
   let starting = false;
   let permissionsOn = false;
+  let online = false;
   let convId = "";
   let lastCtx: ExtensionContext | null = null;
   let toolRegistered = false;
@@ -179,7 +180,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       permissionsOn = o.permissions;
       active = true;
       const outcome = await c.connect(onMessage, onAnswer, {
-        onExpired, onSent,
+        onExpired, onSent, onState: (st) => { online = st === "online"; },
         onError: (e) => notify(null, `SessionWeave remote control: ${errText(e)}`, "warning"),
       });
       if (outcome === "expired") { onExpired("could not connect"); return; }
@@ -207,11 +208,19 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
   }
 
   pi.registerCommand("remote-session-control", {
-    description: "Follow and drive this conversation from the SessionWeave Cockpit. Usage: /remote-session-control [name] [--no-permissions] | off",
+    description: "Follow and drive this conversation from the SessionWeave Cockpit. Usage: /remote-session-control [name] [--no-permissions] | off | status | help",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       lastCtx = ctx;
-      const tokens = args.trim().split(/\s+/).filter(Boolean);
-      if (tokens[0] === "off" || tokens[0] === "stop") {
+      const cmd = parseCommand(args);
+      if (cmd.action === "error") { notify(ctx, cmd.message, "error"); return; }
+      if (cmd.action === "help") { notify(ctx, COMMAND_HELP); return; }
+      if (cmd.action === "status") {
+        notify(ctx, active && client
+          ? `SessionWeave remote control is on: this session is @${client.remoteSessionId}; ${online ? "connected" : "not connected right now"}; inbound on; permission relay ${permissionsOn ? "on" : "off"}.`
+          : starting ? "SessionWeave remote control is starting." : "SessionWeave remote control is not on in this session. Run /remote-session-control to start it.");
+        return;
+      }
+      if (cmd.action === "off") {
         if (client) await deactivateAndEnd(ctx); else notify(ctx, "SessionWeave remote control is not on.");
         return;
       }
@@ -222,8 +231,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
       if (starting) return;
       starting = true;
       try {
-        const permissions = !tokens.includes("--no-permissions");
-        const name = tokens.find((t) => !t.startsWith("--"));
+        const { permissions, name } = cmd as Extract<Command, { action: "on" }>;
         const saved = loadState(RUNTIME, ctx.sessionManager.getSessionId(), deps.stateOpts);
         await activate(ctx, { name, permissions, saved, auto: false });
       } finally { starting = false; }

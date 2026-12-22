@@ -2,9 +2,9 @@ import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import {
-  RemoteClient, RemoteError, brokerSummary, displayTool, isOwnRemoteTool, clearState, loadConfig, loadState, parseMention, saveState, visible,
+  RemoteClient, RemoteError, COMMAND_HELP, brokerSummary, displayTool, isOwnRemoteTool, clearState, loadConfig, loadState, parseCommand, parseMention, saveState, visible,
   wrapInbound, wrapRemoteSent, wrapSent,
-  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
+  type Command, type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 
 type Ctx = Plugin.Context;
@@ -51,6 +51,8 @@ interface Sess {
   client: RemoteClient;
   permissionsOn: boolean;
   active: boolean;
+  /** Last connection state reported by the client. */
+  online: boolean;
   /** Texts the plugin injected or rewrote, until their inbox event passes (those are already in the broker transcript, or are notes). */
   skip: Set<string>;
   toolNames: Map<string, string>;
@@ -165,7 +167,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       persist: (st) => { try { saveState(RUNTIME, sessionID, { ...st, permissions: o.permissions }, deps.stateOpts); } catch { /* state is best effort */ } },
     });
     const s: Sess = {
-      id: sessionID, client: c, permissionsOn: o.permissions, active: false,
+      id: sessionID, client: c, permissionsOn: o.permissions, active: false, online: false,
       skip: new Set(), toolNames: new Map(), toolArgs: new Map(), pending: new Map(), settled: new Map(), ownReplies: new Map(),
     };
     try {
@@ -187,7 +189,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       void c.connect(
         (m) => onMessage(s, m),
         (a) => onAnswer(s, a),
-        { onExpired: (r) => onExpired(s, r), onSent: (x) => onSent(s, x), onError: (e) => show(sessionID, `[SessionWeave · remote control: ${errText(e)}]`) },
+        { onState: (st) => { s.online = st === "online"; }, onExpired: (r) => onExpired(s, r), onSent: (x) => onSent(s, x), onError: (e) => show(sessionID, `[SessionWeave · remote control: ${errText(e)}]`) },
       ).then(
         (outcome) => { if (outcome === "expired") onExpired(s, "could not connect"); },
         (e) => onExpired(s, errText(e)),
@@ -232,11 +234,20 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   await ctx.command.transform((ed) => {
     ed.add({
       name: "remote-session-control",
-      description: "Follow and drive this conversation from the SessionWeave Cockpit. Usage: /remote-session-control [name] [--no-permissions] | off",
+      description: "Follow and drive this conversation from the SessionWeave Cockpit. Usage: /remote-session-control [name] [--no-permissions] | off | status | help",
       execute: async ({ sessionID, prompt }) => {
-        const tokens = (prompt?.text ?? "").trim().split(/\s+/).filter(Boolean);
+        const cmd = parseCommand(prompt?.text ?? "");
         const existing = sessions.get(sessionID);
-        if (tokens[0] === "off" || tokens[0] === "stop") {
+        if (cmd.action === "error") { show(sessionID, `[SessionWeave · ${cmd.message}]`, true); return; }
+        if (cmd.action === "help") { show(sessionID, `[SessionWeave · ${COMMAND_HELP}\nNo reply needed.]`, true); return; }
+        if (cmd.action === "status") {
+          show(sessionID, existing?.active
+            ? `[SessionWeave · remote control is on: this session is @${existing.client.remoteSessionId}; ${existing.online ? "connected" : "not connected right now"}; inbound on; permission relay ${existing.permissionsOn ? "on" : "off"}. No reply needed.]`
+            : starting.has(sessionID) ? "[SessionWeave · remote control is starting. No reply needed.]"
+            : "[SessionWeave · remote control is not on in this session. Run /remote-session-control to start it. No reply needed.]", true);
+          return;
+        }
+        if (cmd.action === "off") {
           resumeTried.add(sessionID);
           if (!existing && starting.has(sessionID)) {
             cancelled.add(sessionID);
@@ -256,8 +267,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
         resumeTried.add(sessionID);
         cancelled.delete(sessionID);
         try {
-          const permissions = !tokens.includes("--no-permissions");
-          const name = tokens.find((t) => !t.startsWith("--"));
+          const { permissions, name } = cmd as Extract<Command, { action: "on" }>;
           let saved: PersistedState | null = null;
           try { saved = loadState(RUNTIME, sessionID, deps.stateOpts); } catch { /* none */ }
           await activate(sessionID, { name, permissions, saved, wake: true });
