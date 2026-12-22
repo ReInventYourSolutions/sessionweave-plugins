@@ -13,7 +13,7 @@ If you run the command before step 2 it tells you exactly that; paste the line a
 
 ## What has been seen working
 
-In a real Claude Code: installing, the commands, following the session in the Cockpit, and sending with `@rs-<id> text`. **Not yet seen live: receiving Cockpit messages in Claude Code, approving tools from the Cockpit, and the "received" check behind the delivery warning** (the account used had channels blocked by organisation policy; they were tested only against a simulated Claude Code). opencode was checked live up to loading the plugin and answering its command; pi was tested against a fake pi API only.
+In a real Claude Code: installing, the commands, following the session in the Cockpit, and sending with `@rs-<id> text`. **Not yet seen live: receiving Cockpit messages in Claude Code, approving tools from the Cockpit, and the "received" check behind the delivery warning** (the account used had channels blocked by organisation policy; they were tested only against a simulated Claude Code). Against a real broker (the distributed e2e, phase 12): **opencode 2.6.1 with a real model** received Cockpit and peer messages, was woken from idle by a Cockpit message, and had its permission prompts answered from the Cockpit. **pi 1.10.0 with the real extension, driven by a scripted local model** (not a real LLM), received messages, answered a peer with `remote_send`, and had a bash call allowed or denied from the Cockpit; it also covered rename, offline and resume. Both were loaded by local path, not through `opencode plugin add` or `pi install`. The opencode Git install below was checked up to loading the plugin and answering its command.
 
 ## What works where
 

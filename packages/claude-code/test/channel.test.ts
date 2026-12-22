@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { ConfigError, RemoteError, brokerSummary, loadState, saveState, visible, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
@@ -1018,4 +1019,16 @@ test("a record of a message the owner sent (remote.sent) is not watched", async 
   await s.clients[0]!.handlers.onSent?.({ message_id: "m9", to: "rs-bbbb", text: "hi" } as any);
   await tick(80);
   assert.equal(notes(s).length, 0);
+});
+
+test("every action the command files tell the model to send is in the remote_control schema", async () => {
+  const s = await setup();
+  const tool = (await s.client.listTools()).tools.find((t) => t.name === "remote_control")!;
+  const allowed = (tool.inputSchema.properties as any).action.enum as string[];
+  for (const f of ["remote.md", "remote-session-control.md"]) {
+    const text = readFileSync(new URL(`../commands/${f}`, import.meta.url), "utf8");
+    const sent = [...text.matchAll(/\{"action": "(\w+)"\}/g)].map((m) => m[1]!);
+    assert.ok(sent.length >= 4, f);
+    for (const a of sent) assert.ok(allowed.includes(a), `${f}: ${a}`);
+  }
 });

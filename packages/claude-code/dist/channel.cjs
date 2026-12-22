@@ -22971,6 +22971,7 @@ var Server = class extends Protocol {
 };
 
 // src/channel.ts
+var REMOTE_CONTROL_ACTIONS = ["on", "off", "status", "help"];
 var RUNTIME = "claude";
 var PLUGIN_REF = "plugin:sessionweave@sessionweave";
 var errText = (e) => e instanceof RemoteError ? `${e.code}: ${e.message}` : e?.message ?? String(e);
@@ -23445,7 +23446,7 @@ Warning: Claude Code gave no sign of having received ${n} message${n === 1 ? "" 
         inputSchema: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["on", "off", "status"] }
+            action: { type: "string", enum: REMOTE_CONTROL_ACTIONS }
           },
           required: ["action"],
           additionalProperties: false

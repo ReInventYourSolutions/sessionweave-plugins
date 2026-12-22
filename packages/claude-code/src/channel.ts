@@ -9,6 +9,8 @@ import {
 import type { HookReply, HookRequest } from "./ipc.ts";
 import type { CurrentSession, PathOpts } from "./paths.ts";
 
+/** Every action the command files tell the model to send. */
+export const REMOTE_CONTROL_ACTIONS = ["on", "off", "status", "help"];
 export const RUNTIME = "claude";
 export const PLUGIN_REF = "plugin:sessionweave@sessionweave";
 
@@ -537,7 +539,7 @@ export function createChannel(deps: ChannelDeps) {
         inputSchema: {
           type: "object",
           properties: {
-            action: { type: "string", enum: ["on", "off", "status"] },
+            action: { type: "string", enum: REMOTE_CONTROL_ACTIONS },
           },
           required: ["action"],
           additionalProperties: false,
