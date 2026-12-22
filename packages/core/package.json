@@ -3,6 +3,12 @@
   "version": "0.1.0",
   "description": "Shared client for SessionWeave remote session control plugins",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ReInventYourSolutions/sessionweave-plugins.git",
+    "directory": "packages/core"
+  },
+  "publishConfig": { "access": "public" },
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -21,7 +27,8 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
