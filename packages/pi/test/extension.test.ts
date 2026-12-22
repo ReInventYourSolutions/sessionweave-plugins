@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { loadState, saveState, RemoteError, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
+import { loadConfig, loadState, saveState, RemoteError, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
 import { createExtension } from "../src/extension.ts";
 import { FakeClient, setup, tick } from "./fakes.ts";
 
@@ -45,11 +48,11 @@ test("--no-permissions registers permissions:false and does not gate tools", asy
 
 test("missing config is reported, nothing registered", async () => {
   const s = setup();
-  s.deps.loadConfig = () => { throw new Error("not configured"); };
+  s.deps.loadConfig = () => loadConfig({ home: mkdtempSync(join(tmpdir(), "swpi-")), env: {} });
   createExtension(s.pi as any, s.deps as any);
   await s.pi.commands.get("remote-session-control").handler("", s.ctx);
   assert.equal(s.clients.length, 0);
-  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("not configured")));
+  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again")));
 });
 
 test("register failure is shown, never thrown", async () => {
@@ -103,6 +106,14 @@ test("mirror: typed prompts, assistant text and tool summaries; injected message
     ["tool", "read a.txt → file body"],
   ]);
   assert.ok(client.transcript.every((e) => !e.text.includes("SessionWeave")));
+});
+
+test("mirror: our own remote_send tool call is not shown; MCP tool names read as `tool (server)`", async () => {
+  const { client, pi, ctx } = await start();
+  await pi.emit("tool_call", { toolName: "remote_send", toolCallId: "t3", input: { to: "@rs-b", text: "x" } }, ctx);
+  await pi.emit("tool_execution_end", { toolCallId: "t3", toolName: "remote_send", result: { content: [{ type: "text", text: "sent" }] }, isError: false }, ctx);
+  await pi.emit("tool_execution_end", { toolCallId: "t4", toolName: "mcp__github__create_issue", result: { content: [{ type: "text", text: "ok" }] }, isError: false }, ctx);
+  assert.deepEqual(client.transcript.map((e) => e.text), ["create_issue (github) → ok"]);
 });
 
 test("injected text typed identically by the user via message_end is still skipped once (tracked)", async () => {

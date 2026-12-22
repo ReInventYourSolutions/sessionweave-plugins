@@ -3,7 +3,7 @@ import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  RemoteClient, RemoteError, brokerSummary, clearState, loadConfig, loadState, parseMention, saveState,
+  RemoteClient, RemoteError, brokerSummary, clearState, displayTool, isOwnRemoteTool, loadConfig, loadState, parseMention, saveState,
   visible, wrapInbound, wrapRemoteSent, wrapSent,
   type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
@@ -324,8 +324,9 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     if (!active) return;
     const args = toolArgs.get(event.toolCallId) ?? "";
     toolArgs.delete(event.toolCallId);
+    if (isOwnRemoteTool(event.toolName)) return; // our own plumbing is not part of the conversation
     const res = oneLine(textOf((event.result as { content?: unknown } | undefined)?.content), 200);
-    post([{ role: "tool", text: `${event.toolName}${args ? ` ${args}` : ""} → ${event.isError ? "error: " : ""}${res}` }]);
+    post([{ role: "tool", text: `${displayTool(event.toolName)}${args ? ` ${args}` : ""} → ${event.isError ? "error: " : ""}${res}` }]);
   });
 
   /** The terminal's decision already took effect; the Cockpit also answered. Say so instead of dropping it. */

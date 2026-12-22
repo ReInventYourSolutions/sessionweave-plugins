@@ -2,7 +2,7 @@ import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import {
-  RemoteClient, RemoteError, brokerSummary, clearState, loadConfig, loadState, parseMention, saveState, visible,
+  RemoteClient, RemoteError, brokerSummary, displayTool, isOwnRemoteTool, clearState, loadConfig, loadState, parseMention, saveState, visible,
   wrapInbound, wrapRemoteSent, wrapSent,
   type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
@@ -159,7 +159,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   // ---- activation ----
   async function activate(sessionID: string, o: { name?: string; permissions: boolean; saved: PersistedState | null; wake: boolean }): Promise<void> {
     let cfg: Config;
-    try { cfg = deps.loadConfig(); } catch (e) { show(sessionID, `[SessionWeave · ${(e as Error).message.replace(/^SessionWeave /, "")}. No reply needed.]`, o.wake); return; }
+    try { cfg = deps.loadConfig(); } catch (e) { show(sessionID, `[SessionWeave · ${(e as Error).message.replace(/^SessionWeave /, "").replace(/\.$/, "")}. No reply needed.]`, o.wake); return; }
     const c = deps.createClient({
       brokerUrl: cfg.brokerUrl, accountToken: cfg.accountToken,
       persist: (st) => { try { saveState(RUNTIME, sessionID, { ...st, permissions: o.permissions }, deps.stateOpts); } catch { /* state is best effort */ } },
@@ -445,9 +445,11 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       case "session.tool.failed": {
         const s = live(d.sessionID);
         if (!s) return;
-        const name = s.toolNames.get(d.id) ?? "tool";
+        const rawName = s.toolNames.get(d.id);
+        const name = displayTool(rawName);
         const args = s.toolArgs.get(d.id) ?? "";
         s.toolNames.delete(d.id); s.toolArgs.delete(d.id);
+        if (isOwnRemoteTool(rawName)) return; // our own plumbing is not part of the conversation
         const failed = ev.type === "session.tool.failed";
         const res = oneLine(failed ? `${d.error?.message ?? ""} ${contentText(d.content)}` : contentText(d.content), 200);
         post(s, [{ role: "tool", text: `${name}${args ? ` ${args}` : ""} → ${failed ? "error: " : ""}${res}` }]);

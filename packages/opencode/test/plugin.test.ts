@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { RemoteError, loadState, saveState, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
+import { RemoteError, loadConfig, loadState, saveState, wrapCockpit, wrapPeer, wrapRemoteSent, wrapSent } from "@sessionweave/remote-core";
 import { setupPlugin } from "../src/remote.ts";
 import { FakeClient, setup, tick } from "./fakes.ts";
 
@@ -73,11 +76,26 @@ test("--no-permissions registers permissions:false and permission.asked is not r
 
 test("missing config is reported, nothing registered", async () => {
   const { deps, oc, clients } = setup();
-  deps.loadConfig = () => { throw new Error("not configured"); };
+  deps.loadConfig = () => loadConfig({ home: mkdtempSync(join(tmpdir(), "swoc-")), env: {} });
   await setupPlugin(oc.ctx, deps as any);
   await oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
   assert.equal(clients.length, 0);
-  assert.ok(shown(oc).some((x) => x.includes("not configured")));
+  assert.ok(shown(oc).some((x) => x.includes("Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again")));
+  assert.ok(shown(oc).every((x) => !x.includes("..")), "no doubled full stop");
+});
+
+test("mirror: our own remote_send call is not shown; MCP tool names read as `tool (server)`", async () => {
+  const { clients, cmd, oc } = await boot();
+  await cmd(S1);
+  const c = clients[0]!;
+  oc.emit("session.tool.input.started", { sessionID: S1, assistantMessageID: "a", id: "t1", name: "remote_send" });
+  oc.emit("session.tool.called", { sessionID: S1, assistantMessageID: "a", id: "t1", input: { to: "@rs-b", text: "x" }, executed: true });
+  oc.emit("session.tool.success", { sessionID: S1, assistantMessageID: "a", id: "t1", content: [{ type: "text", text: "sent" }], executed: true });
+  oc.emit("session.tool.input.started", { sessionID: S1, assistantMessageID: "a", id: "t2", name: "mcp__github__create_issue" });
+  oc.emit("session.tool.called", { sessionID: S1, assistantMessageID: "a", id: "t2", input: {}, executed: true });
+  oc.emit("session.tool.success", { sessionID: S1, assistantMessageID: "a", id: "t2", content: [{ type: "text", text: "ok" }], executed: true });
+  await tick(30);
+  assert.deepEqual(c.transcript, [{ role: "tool", text: "create_issue (github) {} → ok" }]);
 });
 
 test("register failure is shown, never thrown", async () => {
