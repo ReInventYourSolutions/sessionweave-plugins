@@ -21,9 +21,13 @@ Then, once per machine: Cockpit → *Remote sessions → Connect an agent* → p
 
    To continue an older conversation add `--resume <session id>`; the same `@rs-…` ID comes back.
 2. Run `/sessionweave:remote` (or `/sessionweave:remote my-name`). The answer shows the ID. Open the Cockpit → Remote sessions.
-3. `/sessionweave:remote status` shows the state, `/sessionweave:remote off` ends it. `--no-permissions` keeps tool approvals in the terminal only. The long form `/sessionweave:remote-session-control` is the same command.
+3. `/sessionweave:remote status` shows the state without changing anything, `/sessionweave:remote off` ends it, `help` shows the usage. `on`, `off`, `status` and `help` are command words, never session names. `--no-permissions` keeps tool approvals in the terminal only. The long form `/sessionweave:remote-session-control` is the same command.
 4. To message another session type `@rs-<id> your text` at the start of a prompt. The text is not sent to Claude. Claude Code shows "blocked by hook" and the plugin's `Sent to @rs-… ✓`; the text stays in the input box, so press **Esc twice** to clear it before your next prompt.
 5. When a peer writes to you, Claude answers with the `remote_send` tool. Peers are not the owner: Claude is told to ask you before anything destructive.
+
+## What has been seen working
+
+Tested in a real Claude Code (2.1.x): installing the plugin, the commands, following the session in the Cockpit, and sending with `@rs-<id> text`. **Not seen working live: receiving Cockpit messages, approving tools from the Cockpit, and the "received" check behind the warning.** Channels were blocked by organisation policy in the account used, so these were tested only against a simulated Claude Code and follow Claude Code's documented channel contract. The warning may be wrong.
 
 ## Limits
 
@@ -31,6 +35,6 @@ Then, once per machine: Cockpit → *Remote sessions → Connect an agent* → p
 - Without the flag the session is outbound only (the Cockpit follows it; the command prints the exact command to restart with).
 - Approvals asked in the terminal are inferred (Claude Code gives no event for them): a few cases stay "pending" in the Cockpit. Details: [internals](docs/internals.md#permission-relay).
 - `on` and `off` only work from the command you type yourself; text from a peer, a file or a web page cannot start or stop remote control.
-- The token in `~/.sessionweave/remote/config.json` is an agent token: it controls only the sessions this plugin registered and cannot approve tools. If you replace the token, restart or resume the session so the plugin registers again.
+- The token in `~/.sessionweave/remote/config.json` is an agent token: among remote sessions it controls only the ones this plugin registered (it can list the others and message them) and it cannot approve tools. It is still a normal account token for the rest of your account, so keep it on machines you trust. `SW_URL` and `SW_ACCOUNT_TOKEN` in the environment override the file silently. If you replace the token, restart or resume the session so the plugin registers again.
 
 More (how it works, resume, permission relay rules, development): [docs/internals.md](docs/internals.md).

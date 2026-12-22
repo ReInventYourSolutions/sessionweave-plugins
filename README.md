@@ -11,11 +11,15 @@ Plugins that connect a running agent conversation (Claude Code, opencode or pi) 
 
 If you run the command before step 2 it tells you exactly that; paste the line and run the command again, no restart needed.
 
+## What has been seen working
+
+In a real Claude Code: installing, the commands, following the session in the Cockpit, and sending with `@rs-<id> text`. **Not yet seen live: receiving Cockpit messages in Claude Code, approving tools from the Cockpit, and the "received" check behind the delivery warning** (the account used had channels blocked by organisation policy; they were tested only against a simulated Claude Code). opencode was checked live up to loading the plugin and answering its command; pi was tested against a fake pi API only.
+
 ## What works where
 
 | | Claude Code | opencode | pi |
 |---|---|---|---|
-| Install | `/plugin marketplace add ReInventYourSolutions/sessionweave-plugins`, then `/plugin install sessionweave@sessionweave` | `opencode plugin add @sessionweave/opencode` (once the npm packages are published), or a local path | `pi install git:github.com/ReInventYourSolutions/sessionweave-plugins` |
+| Install | `/plugin marketplace add ReInventYourSolutions/sessionweave-plugins`, then `/plugin install sessionweave@sessionweave` | clone into `~/.sessionweave/plugins`, `npm ci --omit=dev`, one-line plugin file (commands in the [opencode README](packages/opencode/README.md#install)); npm not published yet | `pi install git:github.com/ReInventYourSolutions/sessionweave-plugins` |
 | Start | `claude --dangerously-load-development-channels plugin:sessionweave@sessionweave` | `opencode` | `pi` |
 | Command | `/sessionweave:remote [name]` | `/remote-session-control [name]` | `/remote-session-control [name]` |
 | Follow in the Cockpit | yes | yes | yes |
@@ -26,9 +30,9 @@ If you run the command before step 2 it tells you exactly that; paste the line a
 Honest limits:
 
 - **Claude Code**: channels are a research preview. The development flag is needed at every launch and asks for a confirmation (interactive sessions only). On Team and Enterprise an organisation admin must set `channelsEnabled: true`; if Claude Code prints "blocked by org policy" at startup, Cockpit messages are silently dropped and only *following* works. The plugin cannot see that policy; it warns in the Cockpit transcript when a message shows no sign of having arrived.
-- **opencode**: needs opencode 2.x. The npm packages must be published before `opencode plugin add` works; until then use the local-path form in the [opencode README](packages/opencode/README.md).
+- **opencode**: needs opencode 2.x. The npm packages are not published yet, so it is installed from a Git clone (see its README).
 - **pi**: has no approval prompts of its own, so while remote control is on with permissions every tool except `read`, `grep`, `find`, `ls` asks first, in the terminal and in the Cockpit.
-- A token with `remote_owner` (the Cockpit's) controls every remote session of the account. Any other account token, such as the one the plugin uses, controls only the sessions it registered, and can only list the others and message them as a peer. After a token is replaced, the plugin must register again (restart or resume) before it can act for its old sessions.
+- A token with `remote_owner` (the Cockpit's) controls every remote session of the account. Any other account token controls only the sessions it registered, and can only list the others and message them as a peer. The plugin's token is such a token, but it is still a normal account token for the rest of your account: use it only on machines you trust, and note that `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the saved file. After a token is replaced, the plugin must register again (restart or resume) before it can act for its old sessions.
 - Never put the Cockpit's own token on the agent's machine.
 
 ## More
