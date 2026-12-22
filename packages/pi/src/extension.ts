@@ -4,8 +4,8 @@ import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   RemoteClient, RemoteError, COMMAND_HELP, brokerSummary, clearState, displayTool, isOwnRemoteTool, loadConfig, loadState, parseCommand, parseMention, saveState,
-  visible, wrapInbound, wrapRemoteSent, wrapSent,
-  type Command, type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
+  startFailureText, stoppedText, visible, wrapInbound, wrapRemoteSent, wrapSent,
+  type Command, type Config, type ExpiredReason, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 import { Type } from "typebox";
 
@@ -157,7 +157,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     deactivate();
     for (const p of pending.values()) if (!p.hasUI) p.resolve("deny");
     if (hadActive) {
-      notify(null, `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /remote-session-control to start it again.`, "warning");
+      notify(null, stoppedText(reason as ExpiredReason) ?? `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /remote-session-control to start it again.`, "warning");
     }
   }
 
@@ -194,7 +194,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     } catch (e) {
       deactivate();
       client = null;
-      notify(ctx, `SessionWeave remote control could not start: ${errText(e)}`, "error");
+      notify(ctx, startFailureText(e) ?? `SessionWeave remote control could not start: ${errText(e)}`, "error");
     }
   }
 

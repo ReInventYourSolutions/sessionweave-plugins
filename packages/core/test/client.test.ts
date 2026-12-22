@@ -1,6 +1,6 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { RemoteClient, RemoteError, type InboundMessage } from "../src/client.ts";
+import { RemoteClient, RemoteError, startFailureText, stoppedText, type InboundMessage } from "../src/client.ts";
 import { MockBroker } from "./mock-broker.ts";
 
 let b: MockBroker;
@@ -333,4 +333,56 @@ test("remote.sent events reach onSent, are acked and deduplicated; a throwing ha
   assert.deepEqual(sent[0], { message_id: "s1", to: "rs-b", to_label: "L", text: "hi" });
   assert.equal(errors.length, 1);
   c.close();
+});
+
+for (const [reason, want] of [
+  ["remote_session_token_revoked", "token_revoked"], ["remote_session_token_expired", "token_expired"],
+  ["remote_session_account_disabled", "account_disabled"], ["remote_session_ended", "removed"],
+] as const) {
+  test(`close reason ${reason} is final: expired(${want}), no retry`, async () => {
+    const c = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 60_000 } });
+    await c.register(reg);
+    const reasons: string[] = [];
+    await c.connect(() => {}, () => {}, { onExpired: (r) => reasons.push(r) });
+    b.closeSockets(1000, reason);
+    await wait(() => reasons.length === 1);
+    assert.deepEqual(reasons, [want]);
+    const n = b.wsUrls.length;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(b.wsUrls.length, n, "no retry");
+    assert.equal(c.expired, true);
+  });
+}
+
+test("a plain 1000 close (no remote_session_ reason) is an ordinary drop and reconnects", async () => {
+  const c = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 60_000 } });
+  await c.register(reg);
+  let expired = 0;
+  await c.connect(() => {}, () => {}, { onExpired: () => { expired++; } });
+  b.closeSockets(1000, "bye");
+  await wait(() => b.wsUrls.length === 2);
+  assert.equal(expired, 0);
+});
+
+test("a 401 on the events upgrade is final at once (token revoked)", async () => {
+  const c = mk({ reconnect: { baseMs: 10, maxMs: 20, graceMs: 60_000 } });
+  await c.register(reg);
+  const reasons: string[] = [];
+  await c.connect(() => {}, () => {}, { onExpired: (r) => reasons.push(r) });
+  b.rejectWs = 401;
+  b.dropSockets();
+  await wait(() => reasons.length === 1);
+  assert.deepEqual(reasons, ["token_revoked"]);
+  assert.equal(b.wsUrls.length, 2, "one connect + one refusal, no more");
+});
+
+test("stoppedText / startFailureText give one clear sentence per cause", () => {
+  assert.match(stoppedText("token_revoked")!, /^Remote control stopped: this machine's SessionWeave token was revoked or expired\. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again\.$/);
+  assert.equal(stoppedText("token_expired"), stoppedText("token_revoked"));
+  assert.match(stoppedText("account_disabled")!, /account is disabled/);
+  assert.equal(stoppedText("grace_expired"), null);
+  assert.match(startFailureText(new RemoteError("remote_session_token_revoked", 401, "x"))!, /^Remote control could not start: this machine's SessionWeave token was revoked or expired\. Get a new line/);
+  assert.match(startFailureText(new RemoteError("http_401", 401, "x"))!, /token was revoked or expired/);
+  assert.match(startFailureText(new RemoteError("remote_session_account_disabled", 401, "x"))!, /account is disabled/);
+  assert.equal(startFailureText(new RemoteError("remote_session_id_taken", 409, "x")), null);
 });

@@ -636,3 +636,26 @@ test("reserved words: `status` changes nothing, `help` shows usage, `on` has no 
   assert.ok(s.ctx.notes.some((n: any) => /rs-aaaa/.test(n.m) && /inbound on/.test(n.m) && /permission/i.test(n.m)));
   assert.equal(s.clients.length, 1);
 });
+
+test("token revoked / expired / account disabled: one clear text, and after a new config the command works without a restart", async () => {
+  let token = "old";
+  const s = setup();
+  s.deps.loadConfig = () => ({ brokerUrl: "http://b", accountToken: token });
+  let refuse = false;
+  const origCreate = s.deps.createClient;
+  s.deps.createClient = (o: any) => { const c: any = origCreate(o); if (refuse) c.register = async () => { throw new RemoteError("http_401", 401, "no"); }; return c; };
+  createExtension(s.pi as any, s.deps as any);
+  const run = () => s.pi.commands.get("remote-session-control").handler("", s.ctx);
+  await run();
+  s.clients[0]!.handlers.onExpired!("token_revoked");
+  assert.ok(s.ctx.notes.some((n: any) => n.m === "Remote control stopped: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again."));
+  s.clients[0]!.handlers.onExpired!("account_disabled");
+  token = "new";
+  await run();
+  assert.equal(s.clients.length, 2);
+  assert.equal(s.clients[1]!.opts.accountToken, "new");
+  refuse = true;
+  s.clients[1]!.handlers.onExpired!("token_expired");
+  await run();
+  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m === "Remote control could not start: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again."));
+});

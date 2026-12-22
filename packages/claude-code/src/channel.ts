@@ -2,9 +2,9 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
-  COMMAND_HELP, ConfigError, RemoteClient, RemoteError, brokerSummary, clearState, isRemoteSessionId, loadState, parseCommand, parseMention, saveState, visible,
+  COMMAND_HELP, ConfigError, RemoteClient, RemoteError, brokerSummary, clearState, isRemoteSessionId, loadState, parseCommand, parseMention, saveState, startFailureText, stoppedText, visible,
   wrapInbound, wrapRemoteSent, wrapSent,
-  type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
+  type Config, type ExpiredReason, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 import type { HookReply, HookRequest } from "./ipc.ts";
 import type { CurrentSession, PathOpts } from "./paths.ts";
@@ -377,7 +377,8 @@ export function createChannel(deps: ChannelDeps) {
   function stopped(s: Sess, reason: string): void {
     deps.log(`remote control stopped (${reason}): the remote session ID was released`);
     if (s.active) {
-      stoppedNotice = `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /sessionweave:remote to start it again.`;
+      stoppedNotice = stoppedText(reason as ExpiredReason) ??
+        `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /sessionweave:remote to start it again.`;
       stoppedStatus = stoppedNotice;
     }
     deactivate(s);
@@ -481,7 +482,7 @@ export function createChannel(deps: ChannelDeps) {
       resumeTried.add(cur.session_id);
       return { text: await activate(cur, { name: arm.name, permissions: arm.permissions, saved }) };
     } catch (e) {
-      return { text: e instanceof ConfigError ? e.message : `Remote control could not start: ${errText(e)}`, isError: true };
+      return { text: e instanceof ConfigError ? e.message : startFailureText(e) ?? `Remote control could not start: ${errText(e)}`, isError: true };
     } finally { starting = false; }
   }
 

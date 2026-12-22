@@ -612,3 +612,28 @@ test("reserved words: `status` changes nothing, `help` shows usage, `on` has no 
   assert.ok(shown(oc).some((x) => /rs-aaaa/.test(x) && /inbound on/.test(x)));
   assert.equal(clients.length, 1);
 });
+
+test("token revoked / account disabled: one clear text, and after a new config the command works without a restart", async () => {
+  let token = "old";
+  const { deps, oc, clients } = setup();
+  deps.loadConfig = () => ({ brokerUrl: "http://b", accountToken: token });
+  let refuse = false;
+  const origCreate = deps.createClient;
+  deps.createClient = (o: any) => { const c: any = origCreate(o); if (refuse) c.register = async () => { throw new RemoteError("http_401", 401, "no"); }; return c; };
+  await setupPlugin(oc.ctx, deps as any);
+  const run = () => oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
+  await run();
+  clients[0]!.handlers.onExpired?.("token_revoked");
+  await tick();
+  assert.ok(shown(oc).some((x) => x === "[SessionWeave · Remote control stopped: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again.]"));
+  token = "new";
+  await run();
+  assert.equal(clients.length, 2);
+  assert.equal(clients[1]!.opts.accountToken, "new");
+  clients[1]!.handlers.onExpired?.("account_disabled");
+  await tick();
+  assert.ok(shown(oc).some((x) => /account is disabled/.test(x)));
+  refuse = true;
+  await run();
+  assert.ok(shown(oc).some((x) => x.startsWith("[SessionWeave · Remote control could not start: this machine's SessionWeave token was revoked")));
+});

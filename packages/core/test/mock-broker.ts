@@ -53,6 +53,8 @@ export class MockBroker {
     const s = this.sockets.at(-1)!;
     s.send(JSON.stringify({ name, payload, seq: ++this.seq }));
   }
+  /** The broker ends the connection on purpose: a clean close with a reason. */
+  closeSockets(code: number, reason: string): void { for (const s of this.sockets) s.close(code, reason); this.sockets = []; }
   dropSockets(): void { for (const s of this.sockets) s.terminate(); this.sockets = []; }
   callsTo(method: string, path: string): Call[] { return this.calls.filter((c) => c.method === method && c.path === path); }
 

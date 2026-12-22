@@ -60,7 +60,40 @@ export interface ConnectHandlers {
   onSent?: (sent: SentNotice) => void | Promise<void>;
 }
 export type ConnectOutcome = "connected" | "expired" | "closed" | "superseded";
-export type ExpiredReason = "grace_expired" | "not_found" | "refused" | "removed";
+export type ExpiredReason =
+  | "grace_expired" | "not_found" | "refused" | "removed"
+  | "token_revoked" | "token_expired" | "account_disabled";
+
+const NEW_LINE = "Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again.";
+const TOKEN_TEXT = "this machine's SessionWeave token was revoked or expired. " + NEW_LINE;
+const DISABLED_TEXT = "your SessionWeave account is disabled. Ask an administrator to enable it, then run the command again.";
+
+/** One text for a remote session the broker ended because of its token or account; null for any other reason. */
+export function stoppedText(reason: ExpiredReason): string | null {
+  if (reason === "token_revoked" || reason === "token_expired") return `Remote control stopped: ${TOKEN_TEXT}`;
+  if (reason === "account_disabled") return `Remote control stopped: ${DISABLED_TEXT}`;
+  return null;
+}
+
+/** One text for a register call refused because of the token or the account (401); null for any other error. */
+export function startFailureText(e: unknown): string | null {
+  if (!(e instanceof RemoteError)) return null;
+  if (e.code === "remote_session_account_disabled") return `Remote control could not start: ${DISABLED_TEXT}`;
+  if (e.status === 401 || e.code === "remote_session_token_revoked" || e.code === "remote_session_token_expired") return `Remote control could not start: ${TOKEN_TEXT}`;
+  return null;
+}
+
+const CLOSE_REASONS: Record<string, ExpiredReason> = {
+  remote_session_token_revoked: "token_revoked", remote_session_token_expired: "token_expired",
+  remote_session_account_disabled: "account_disabled",
+};
+/** A clean close whose reason starts with `remote_session_` is the broker ending the session on purpose: final. */
+function closeFatal(code: number, reason: string): ExpiredReason | null {
+  const known = FATAL_CLOSE.get(code);
+  if (known) return known;
+  if (reason.startsWith("remote_session_")) return CLOSE_REASONS[reason] ?? "removed";
+  return null;
+}
 export interface ReconnectOptions {
   baseMs?: number; maxMs?: number; graceMs?: number;
   /** Ping interval (default 30 s) and pong deadline (default 10 s); a missed pong is treated as a drop. */
@@ -225,6 +258,7 @@ export class RemoteClient {
           // The broker refuses the upgrade with 403 for a revoked/unknown token or a gone session
           // (it never rate-limits a valid participant token). A few consecutive refusals are final;
           // the small tolerance rides out a proxy glitch.
+          if (res.statusCode === 401) { finish("token_revoked"); ws.terminate(); return; } // the token itself is refused: final at once
           const refused = res.statusCode === 403 || res.statusCode === 404;
           finish(
             refused && ++refusals >= REFUSALS_BEFORE_EXPIRY ? (res.statusCode === 404 ? "not_found" : "refused") : null,
@@ -232,7 +266,7 @@ export class RemoteClient {
           ws.terminate();
         });
         ws.on("error", () => { /* followed by close; unexpected-response handled above */ });
-        ws.on("close", (code) => finish(FATAL_CLOSE.get(code) ?? null));
+        ws.on("close", (code, reason) => finish(closeFatal(code, String(reason ?? ""))));
       };
       open();
     });

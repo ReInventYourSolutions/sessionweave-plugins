@@ -16559,6 +16559,31 @@ var RemoteError = class extends Error {
     this.status = status;
   }
 };
+var NEW_LINE = "Get a new line from the Cockpit \u2192 Remote sessions \u2192 Connect an agent, then run the command again.";
+var TOKEN_TEXT = "this machine's SessionWeave token was revoked or expired. " + NEW_LINE;
+var DISABLED_TEXT = "your SessionWeave account is disabled. Ask an administrator to enable it, then run the command again.";
+function stoppedText(reason) {
+  if (reason === "token_revoked" || reason === "token_expired") return `Remote control stopped: ${TOKEN_TEXT}`;
+  if (reason === "account_disabled") return `Remote control stopped: ${DISABLED_TEXT}`;
+  return null;
+}
+function startFailureText(e) {
+  if (!(e instanceof RemoteError)) return null;
+  if (e.code === "remote_session_account_disabled") return `Remote control could not start: ${DISABLED_TEXT}`;
+  if (e.status === 401 || e.code === "remote_session_token_revoked" || e.code === "remote_session_token_expired") return `Remote control could not start: ${TOKEN_TEXT}`;
+  return null;
+}
+var CLOSE_REASONS = {
+  remote_session_token_revoked: "token_revoked",
+  remote_session_token_expired: "token_expired",
+  remote_session_account_disabled: "account_disabled"
+};
+function closeFatal(code, reason) {
+  const known = FATAL_CLOSE.get(code);
+  if (known) return known;
+  if (reason.startsWith("remote_session_")) return CLOSE_REASONS[reason] ?? "removed";
+  return null;
+}
 var RSID_RE = /^rs-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 var FATAL_CLOSE = /* @__PURE__ */ new Map([[4401, "refused"], [4403, "refused"], [4404, "not_found"], [4410, "removed"]]);
 var SEEN_MAX = 1e3;
@@ -16727,6 +16752,11 @@ var RemoteClient = class {
         });
         ws.on("unexpected-response", (_req, res) => {
           res.resume();
+          if (res.statusCode === 401) {
+            finish("token_revoked");
+            ws.terminate();
+            return;
+          }
           const refused = res.statusCode === 403 || res.statusCode === 404;
           finish(
             refused && ++refusals >= REFUSALS_BEFORE_EXPIRY ? res.statusCode === 404 ? "not_found" : "refused" : null
@@ -16735,7 +16765,7 @@ var RemoteClient = class {
         });
         ws.on("error", () => {
         });
-        ws.on("close", (code) => finish(FATAL_CLOSE.get(code) ?? null));
+        ws.on("close", (code, reason) => finish(closeFatal(code, String(reason ?? ""))));
       };
       open();
     });
@@ -23272,7 +23302,7 @@ ${visible(params.input_preview)}` : "");
   function stopped(s, reason) {
     deps.log(`remote control stopped (${reason}): the remote session ID was released`);
     if (s.active) {
-      stoppedNotice = `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /sessionweave:remote to start it again.`;
+      stoppedNotice = stoppedText(reason) ?? `SessionWeave remote control stopped (${reason}): the remote session ID was released. Run /sessionweave:remote to start it again.`;
       stoppedStatus = stoppedNotice;
     }
     deactivate(s);
@@ -23392,7 +23422,7 @@ Warning: Claude Code gave no sign of having received ${n} message${n === 1 ? "" 
       resumeTried.add(cur.session_id);
       return { text: await activate(cur, { name: arm.name, permissions: arm.permissions, saved }) };
     } catch (e) {
-      return { text: e instanceof ConfigError ? e.message : `Remote control could not start: ${errText(e)}`, isError: true };
+      return { text: e instanceof ConfigError ? e.message : startFailureText(e) ?? `Remote control could not start: ${errText(e)}`, isError: true };
     } finally {
       starting = false;
     }

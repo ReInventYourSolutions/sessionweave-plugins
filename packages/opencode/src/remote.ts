@@ -2,9 +2,9 @@ import { hostname as osHostname } from "node:os";
 import { basename } from "node:path";
 import type { Plugin } from "@opencode/plugin";
 import {
-  RemoteClient, RemoteError, COMMAND_HELP, brokerSummary, displayTool, isOwnRemoteTool, clearState, loadConfig, loadState, parseCommand, parseMention, saveState, visible,
+  RemoteClient, RemoteError, COMMAND_HELP, brokerSummary, displayTool, isOwnRemoteTool, clearState, loadConfig, loadState, parseCommand, parseMention, saveState, startFailureText, stoppedText, visible,
   wrapInbound, wrapRemoteSent, wrapSent,
-  type Command, type Config, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
+  type Command, type Config, type ExpiredReason, type InboundMessage, type PermissionAnswer, type PersistedState, type SentNotice, type StateOptions,
 } from "@sessionweave/remote-core";
 
 type Ctx = Plugin.Context;
@@ -155,7 +155,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   function onExpired(s: Sess, reason: string): void {
     const had = s.active;
     deactivate(s);
-    if (had) show(s.id, `[SessionWeave · remote control stopped (${reason}): the remote session ID was released. Run /remote-session-control to start it again.]`);
+    if (had) show(s.id, `[SessionWeave · ${stoppedText(reason as ExpiredReason) ?? `remote control stopped (${reason}): the remote session ID was released. Run /remote-session-control to start it again.`}]`);
   }
 
   // ---- activation ----
@@ -205,7 +205,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       deactivate(s);
       sessions.delete(sessionID);
       try { c.close(); } catch { /* ignore */ }
-      show(sessionID, `[SessionWeave · remote control could not start: ${errText(e)}. No reply needed.]`, o.wake);
+      show(sessionID, `[SessionWeave · ${startFailureText(e)?.replace(/\.$/, "") ?? `remote control could not start: ${errText(e)}`}. No reply needed.]`, o.wake);
     }
   }
 

@@ -1032,3 +1032,24 @@ test("every action the command files tell the model to send is in the remote_con
     for (const a of sent) assert.ok(allowed.includes(a), `${f}: ${a}`);
   }
 });
+
+test("token revoked / account disabled: one clear text (status and next prompt); after a new config `on` works without a restart", async () => {
+  let token = "old";
+  const s = await setup({ loadConfig: () => ({ brokerUrl: "http://b", accountToken: token }) });
+  await on(s);
+  s.clients[0]!.handlers.onExpired?.("token_revoked");
+  const TEXT = "Remote control stopped: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again.";
+  const first: any = await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "hello" });
+  assert.equal(first.notice, TEXT);
+  assert.equal((await s.call("remote_control", { action: "status" })).text, TEXT + "\nRemote control is not on in this session. Use /sessionweave:remote [name] to start it.");
+  token = "new";
+  assert.equal((await on(s)).isError, false);
+  assert.equal(s.clients[1]!.opts.accountToken, "new");
+  s.clients[1]!.handlers.onExpired?.("account_disabled");
+  assert.match((await s.call("remote_control", { action: "status" })).text, /account is disabled/);
+  const orig = s.deps.createClient;
+  s.deps.createClient = (o) => { const c: any = orig(o); c.registerError = new RemoteError("http_401", 401, "no"); return c; };
+  const r = await on(s);
+  assert.equal(r.isError, true);
+  assert.equal(r.text, "Remote control could not start: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again.");
+});
