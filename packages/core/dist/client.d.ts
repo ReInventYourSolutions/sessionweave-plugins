@@ -66,8 +66,11 @@ export type ConnectOutcome = "connected" | "expired" | "closed" | "superseded";
 export type ExpiredReason = "grace_expired" | "not_found" | "refused" | "removed" | "token_revoked" | "token_expired" | "account_disabled";
 /** One text for a remote session the broker ended because of its token or account; null for any other reason. */
 export declare function stoppedText(reason: ExpiredReason): string | null;
-/** One text for a register call refused because of the token or the account (401); null for any other error. */
-export declare function startFailureText(e: unknown): string | null;
+/**
+ * One text for a register call that failed for a reason the user can act on: the token or account (401), a broker too old to
+ * have remote sessions (a plain 404 with no error code), or a broker that cannot be reached (named by address). Null otherwise.
+ */
+export declare function startFailureText(e: unknown, brokerUrl?: string): string | null;
 export interface ReconnectOptions {
     baseMs?: number;
     maxMs?: number;

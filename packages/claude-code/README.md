@@ -2,6 +2,8 @@
 
 Follow a Claude Code session from the SessionWeave Cockpit, write into it from there, and exchange `@rs-…` messages with other sessions. Needs Claude Code 2.1.234+, Node 22+ and a claude.ai or Console API login (Bedrock, Vertex and Foundry have no channels).
 
+Requires a SessionWeave broker 0.40.0 or later.
+
 ## Install
 
 ```text

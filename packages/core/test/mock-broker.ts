@@ -14,6 +14,8 @@ export class MockBroker {
   acks: number[] = [];
   rsid = "rs-aaaa";
   reclaimToken = "reclaim-1";
+  /** An older broker: this status with a body that has no error code (what an unknown route answers). */
+  failPlain: number | null = null;
   failNext: { status: number; code: string } | null = null;
   mutePongs = false;
   hang = false; // never answer HTTP requests
@@ -68,6 +70,7 @@ export class MockBroker {
     this.calls.push(call);
     if (this.hang) return; // leave the request open
     const json = (status: number, obj: unknown) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
+    if (this.failPlain !== null) { const st = this.failPlain; this.failPlain = null; return json(st, { detail: "Not Found" }); }
     if (this.failNext) {
       const f = this.failNext; this.failNext = null;
       return json(f.status, { error: { code: f.code, message: `mock ${f.code}` } });

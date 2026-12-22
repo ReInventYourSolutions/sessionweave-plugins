@@ -16567,10 +16567,23 @@ function stoppedText(reason) {
   if (reason === "account_disabled") return `Remote control stopped: ${DISABLED_TEXT}`;
   return null;
 }
-function startFailureText(e) {
+function shownAddress(url) {
+  try {
+    return new URL(url ?? "").origin;
+  } catch {
+    return "the configured address";
+  }
+}
+function startFailureText(e, brokerUrl) {
   if (!(e instanceof RemoteError)) return null;
   if (e.code === "remote_session_account_disabled") return `Remote control could not start: ${DISABLED_TEXT}`;
   if (e.status === 401 || e.code === "remote_session_token_revoked" || e.code === "remote_session_token_expired") return `Remote control could not start: ${TOKEN_TEXT}`;
+  if (e.status === 404 && e.code === "http_404") {
+    return "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it.";
+  }
+  if (e.code === "network_error") {
+    return `Remote control could not start: the broker at ${shownAddress(brokerUrl)} cannot be reached (${e.status === 0 && /did not answer/.test(e.message) ? "no answer in time" : "connection failed"}). Check the address in ~/.sessionweave/remote/config.json and that the broker is running.`;
+  }
   return null;
 }
 var CLOSE_REASONS = {
@@ -23101,6 +23114,7 @@ function createChannel(deps) {
   const warned = /* @__PURE__ */ new Set();
   let busy = false;
   let cmdError = null;
+  let brokerUrl;
   let lateSink = null;
   let initialized = () => {
   };
@@ -23310,6 +23324,7 @@ ${visible(params.input_preview)}` : "");
   async function activate(cur, o) {
     stoppedNotice = stoppedStatus = null;
     const cfg = deps.loadConfig();
+    brokerUrl = cfg.brokerUrl;
     const inbound = deps.channelsActive();
     const permissions = inbound && o.permissions;
     const client = deps.createClient({
@@ -23422,7 +23437,7 @@ Warning: Claude Code gave no sign of having received ${n} message${n === 1 ? "" 
       resumeTried.add(cur.session_id);
       return { text: await activate(cur, { name: arm.name, permissions: arm.permissions, saved }) };
     } catch (e) {
-      return { text: e instanceof ConfigError ? e.message : startFailureText(e) ?? `Remote control could not start: ${errText(e)}`, isError: true };
+      return { text: e instanceof ConfigError ? e.message : startFailureText(e, brokerUrl) ?? `Remote control could not start: ${errText(e)}`, isError: true };
     } finally {
       starting = false;
     }

@@ -2,6 +2,8 @@
 
 Plugins that connect a running agent conversation (Claude Code, opencode or pi) to a [SessionWeave](https://github.com/ReInventYourSolutions/sessionweave-broker) broker. Once connected you can **follow the conversation and write into it from the Cockpit**, and agents can exchange `@rs-…` messages with each other.
 
+**Needs a SessionWeave broker 0.40.0 or later** (older brokers have no remote sessions) and Node 22 or later on the agent's machine.
+
 ## Quick start
 
 1. **Install the plugin** for your runtime (commands in the table below). Needs Node 22 or later.

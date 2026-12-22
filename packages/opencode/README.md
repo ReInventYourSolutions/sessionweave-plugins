@@ -2,6 +2,8 @@
 
 opencode (2.x) plugin: follow an opencode session from the SessionWeave Cockpit, write into it from there, and exchange `@rs-…` messages with other sessions. Needs Node or Bun as shipped with opencode.
 
+Requires a SessionWeave broker 0.40.0 or later.
+
 ## Install
 
 Once per machine: Cockpit → *Remote sessions → Connect an agent* → pick opencode → paste the line it gives you in a terminal on this machine.

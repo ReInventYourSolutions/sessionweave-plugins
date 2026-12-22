@@ -75,11 +75,25 @@ export function stoppedText(reason: ExpiredReason): string | null {
   return null;
 }
 
-/** One text for a register call refused because of the token or the account (401); null for any other error. */
-export function startFailureText(e: unknown): string | null {
+/** The broker's address for a message to the user: scheme, host and port only (never a path, credentials or token). */
+function shownAddress(url: string | undefined): string {
+  try { return new URL(url ?? "").origin; } catch { return "the configured address"; }
+}
+
+/**
+ * One text for a register call that failed for a reason the user can act on: the token or account (401), a broker too old to
+ * have remote sessions (a plain 404 with no error code), or a broker that cannot be reached (named by address). Null otherwise.
+ */
+export function startFailureText(e: unknown, brokerUrl?: string): string | null {
   if (!(e instanceof RemoteError)) return null;
   if (e.code === "remote_session_account_disabled") return `Remote control could not start: ${DISABLED_TEXT}`;
   if (e.status === 401 || e.code === "remote_session_token_revoked" || e.code === "remote_session_token_expired") return `Remote control could not start: ${TOKEN_TEXT}`;
+  if (e.status === 404 && e.code === "http_404") {
+    return "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it.";
+  }
+  if (e.code === "network_error") {
+    return `Remote control could not start: the broker at ${shownAddress(brokerUrl)} cannot be reached (${e.status === 0 && /did not answer/.test(e.message) ? "no answer in time" : "connection failed"}). Check the address in ~/.sessionweave/remote/config.json and that the broker is running.`;
+  }
   return null;
 }
 

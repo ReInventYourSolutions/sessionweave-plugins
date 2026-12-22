@@ -1053,3 +1053,15 @@ test("token revoked / account disabled: one clear text (status and next prompt);
   assert.equal(r.isError, true);
   assert.equal(r.text, "Remote control could not start: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again.");
 });
+
+test("an old broker (plain 404) and an unreachable broker give actionable start errors; the token is never in them", async () => {
+  const s = await setup();
+  const orig = s.deps.createClient;
+  let err: RemoteError = new RemoteError("http_404", 404, "broker answered 404");
+  s.deps.createClient = (o) => { const c: any = orig(o); c.registerError = err; return c; };
+  assert.equal((await on(s)).text, "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it.");
+  err = new RemoteError("network_error", 0, "cannot reach the broker: ECONNREFUSED");
+  const r = await on(s);
+  assert.match(r.text, /^Remote control could not start: the broker at http:\/\/b cannot be reached/);
+  assert.ok(!r.text.includes("tok"));
+});

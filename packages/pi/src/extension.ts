@@ -194,7 +194,7 @@ export function createExtension(pi: ExtensionAPI, overrides: Partial<Deps> = {})
     } catch (e) {
       deactivate();
       client = null;
-      notify(ctx, startFailureText(e) ?? `SessionWeave remote control could not start: ${errText(e)}`, "error");
+      notify(ctx, startFailureText(e, cfg.brokerUrl) ?? `SessionWeave remote control could not start: ${errText(e)}`, "error");
     }
   }
 

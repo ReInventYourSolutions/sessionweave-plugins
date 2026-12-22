@@ -205,7 +205,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
       deactivate(s);
       sessions.delete(sessionID);
       try { c.close(); } catch { /* ignore */ }
-      show(sessionID, `[SessionWeave · ${startFailureText(e)?.replace(/\.$/, "") ?? `remote control could not start: ${errText(e)}`}. No reply needed.]`, o.wake);
+      show(sessionID, `[SessionWeave · ${startFailureText(e, cfg.brokerUrl)?.replace(/\.$/, "") ?? `remote control could not start: ${errText(e)}`}. No reply needed.]`, o.wake);
     }
   }
 

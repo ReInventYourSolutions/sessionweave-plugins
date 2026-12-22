@@ -175,6 +175,7 @@ export function createChannel(deps: ChannelDeps) {
   const warned = new Set<Watch>(); // warned about; kept so a late sign can take the warning back
   let busy = false; // a typed prompt or a tool hook until Stop (an interrupted turn sends no Stop: then we cannot tell, and say nothing)
   let cmdError: CmdError | null = null;
+  let brokerUrl: string | undefined; // for error texts only
   let lateSink: ((w: Watch) => void) | null = null;
   let initialized: () => void = () => {};
   const initDone = new Promise<void>((r) => { initialized = r; });
@@ -387,6 +388,7 @@ export function createChannel(deps: ChannelDeps) {
   async function activate(cur: CurrentSession, o: { name?: string; permissions: boolean; saved: PersistedState | null }): Promise<string> {
     stoppedNotice = stoppedStatus = null;
     const cfg = deps.loadConfig(); // ConfigError message never contains secrets
+    brokerUrl = cfg.brokerUrl;
     const inbound = deps.channelsActive();
     const permissions = inbound && o.permissions;
     const client = deps.createClient({
@@ -482,7 +484,7 @@ export function createChannel(deps: ChannelDeps) {
       resumeTried.add(cur.session_id);
       return { text: await activate(cur, { name: arm.name, permissions: arm.permissions, saved }) };
     } catch (e) {
-      return { text: e instanceof ConfigError ? e.message : startFailureText(e) ?? `Remote control could not start: ${errText(e)}`, isError: true };
+      return { text: e instanceof ConfigError ? e.message : startFailureText(e, brokerUrl) ?? `Remote control could not start: ${errText(e)}`, isError: true };
     } finally { starting = false; }
   }
 

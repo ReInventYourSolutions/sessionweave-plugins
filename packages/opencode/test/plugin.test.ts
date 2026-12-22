@@ -637,3 +637,17 @@ test("token revoked / account disabled: one clear text, and after a new config t
   await run();
   assert.ok(shown(oc).some((x) => x.startsWith("[SessionWeave · Remote control could not start: this machine's SessionWeave token was revoked")));
 });
+
+test("an old broker (plain 404) and an unreachable broker give actionable start errors", async () => {
+  const { deps, oc } = setup();
+  let err: RemoteError = new RemoteError("http_404", 404, "broker answered 404");
+  deps.createClient = () => ({ register: async () => { throw err; }, close() {} }) as any;
+  deps.loadConfig = () => ({ brokerUrl: "http://broker.example:8080", accountToken: "tok" });
+  await setupPlugin(oc.ctx, deps as any);
+  const run = () => oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
+  await run();
+  assert.ok(shown(oc).some((x) => x === "[SessionWeave · OLD No reply needed.]".replace("OLD", "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it.")));
+  err = new RemoteError("network_error", 0, "cannot reach the broker: x");
+  await run();
+  assert.ok(shown(oc).some((x) => /the broker at http:\/\/broker\.example:8080 cannot be reached/.test(x) && !x.includes("tok")));
+});

@@ -386,3 +386,21 @@ test("stoppedText / startFailureText give one clear sentence per cause", () => {
   assert.match(startFailureText(new RemoteError("remote_session_account_disabled", 401, "x"))!, /account is disabled/);
   assert.equal(startFailureText(new RemoteError("remote_session_id_taken", 409, "x")), null);
 });
+
+test("startFailureText: an old broker (plain 404), an unreachable broker (address, never the token)", () => {
+  const old = startFailureText(new RemoteError("http_404", 404, "broker answered 404"), "https://b.example/x?y");
+  assert.equal(old, "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it.");
+  const down = startFailureText(new RemoteError("network_error", 0, "cannot reach the broker: ECONNREFUSED"), "https://user:secret@b.example:8443/path?t=swa_x")!;
+  assert.match(down, /^Remote control could not start: the broker at https:\/\/b\.example:8443 cannot be reached/);
+  assert.ok(!down.includes("secret") && !down.includes("swa_x") && !down.includes("/path"));
+  assert.match(startFailureText(new RemoteError("network_error", 0, "the broker did not answer within 15000 ms"), "http://b")!, /no answer in time/);
+  assert.equal(startFailureText(new RemoteError("remote_session_not_found", 404, "x")), null, "a coded 404 is a real answer");
+});
+
+test("a register against an old broker (unknown route, plain 404) throws the http_404 error the text keys on", async () => {
+  const c = mk();
+  b.failPlain = 404;
+  const e = await c.register(reg).catch((x) => x);
+  assert.ok(e instanceof RemoteError);
+  assert.match(startFailureText(e, b.url) ?? "", /does not support remote sessions/);
+});

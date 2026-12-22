@@ -613,7 +613,7 @@ test("a failed background auto-resume is reported through notify, never thrown",
   createExtension(s.pi as any, s.deps as any);
   await s.pi.emit("session_start", { reason: "startup" }, s.ctx);
   await tick(30);
-  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("network_error")));
+  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && /cannot be reached/.test(n.m)));
 });
 
 test("reserved words: `status` changes nothing, `help` shows usage, `on` has no name, an unknown flag is an error", async () => {
@@ -658,4 +658,18 @@ test("token revoked / expired / account disabled: one clear text, and after a ne
   s.clients[1]!.handlers.onExpired!("token_expired");
   await run();
   assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m === "Remote control could not start: this machine's SessionWeave token was revoked or expired. Get a new line from the Cockpit → Remote sessions → Connect an agent, then run the command again."));
+});
+
+test("an old broker (plain 404) and an unreachable broker give actionable start errors", async () => {
+  const s = setup();
+  let err: RemoteError = new RemoteError("http_404", 404, "broker answered 404");
+  s.deps.createClient = () => ({ register: async () => { throw err; } }) as any;
+  s.deps.loadConfig = () => ({ brokerUrl: "http://broker.example:8080", accountToken: "tok" });
+  createExtension(s.pi as any, s.deps as any);
+  const run = () => s.pi.commands.get("remote-session-control").handler("", s.ctx);
+  await run();
+  assert.ok(s.ctx.notes.some((n: any) => n.m === "Remote control could not start: this broker does not support remote sessions (it needs SessionWeave broker 0.40.0 or later). Ask whoever runs it to update it."));
+  err = new RemoteError("network_error", 0, "cannot reach the broker: x");
+  await run();
+  assert.ok(s.ctx.notes.some((n: any) => /the broker at http:\/\/broker\.example:8080 cannot be reached/.test(n.m) && !n.m.includes("tok")));
 });
