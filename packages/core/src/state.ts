@@ -100,8 +100,9 @@ export function loadConfig(opts?: StateOptions & { env?: Record<string, string |
   const accountToken = env.SW_ACCOUNT_TOKEN || (typeof file.account_token === "string" ? file.account_token : "");
   if (!brokerUrl || !accountToken) {
     throw new ConfigError(
-      `SessionWeave remote control is not configured: set SW_URL and SW_ACCOUNT_TOKEN or write ${configPath(opts)}` +
-        (fileBroken ? " (the existing file is unreadable or not valid JSON)" : ""),
+      "SessionWeave remote control is not set up on this machine. Open the Cockpit → Remote sessions → Connect an agent, " +
+        "paste the line it gives you in a terminal on this machine, then run the command again" +
+        (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + ".",
     );
   }
   return { brokerUrl: brokerUrl.replace(/\/+$/, ""), accountToken };

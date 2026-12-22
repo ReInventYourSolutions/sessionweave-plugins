@@ -80,3 +80,13 @@ test("the permissions flag round-trips; absent or non-boolean stays absent", () 
   writeFileSync(join(dir, "d.json"), JSON.stringify({ remote_session_id: "rs-a", reclaim_token: "t", permissions: "yes" }));
   assert.equal("permissions" in loadState("pi", "d", { home: h })!, false);
 });
+
+test("not configured: the message says exactly what to do; a config written later is read at once (no restart)", () => {
+  const h = home();
+  try { loadConfig({ home: h, env: {} }); assert.fail("should throw"); } catch (e) {
+    assert.ok(e instanceof ConfigError);
+    assert.match((e as Error).message, /Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again/);
+  }
+  saveConfig({ broker_url: "https://b.example", account_token: "swa_late" }, { home: h });
+  assert.equal(loadConfig({ home: h, env: {} }).accountToken, "swa_late");
+});

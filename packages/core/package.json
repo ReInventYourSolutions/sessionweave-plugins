@@ -13,6 +13,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./tool-name": {
+      "types": "./dist/tool-name.d.ts",
+      "default": "./dist/tool-name.js"
     }
   },
   "files": [
