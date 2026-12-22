@@ -100,7 +100,7 @@ assert.equal(texts.filter((t) => t.includes("hello from the cockpit")).length, 1
 step(`hooks mirrored prompt/tool/stop; pushed message not mirrored twice (${tr.length} entries)`);
 
 out = await hook({ hook_event_name: "UserPromptSubmit", prompt: "@rs-smoke-peer please look at this" });
-assert.deepEqual(out, { decision: "block", reason: "[SessionWeave · sent to @rs-smoke-peer]" });
+assert.equal(out.decision, "block"); assert.match(out.reason, /^\[SessionWeave · Sent to @rs-smoke-peer ✓ .*Esc twice/);
 await wait(() => peerMsgs.length === 1, "peer message");
 assert.equal(peerMsgs[0].origin, "peer"); assert.equal(peerMsgs[0].from_rsid, "rs-smoke-cc"); assert.equal(peerMsgs[0].text, "please look at this");
 step("typed @rs-smoke-peer intercepted by the hook (blocked with note) and delivered as a peer message");

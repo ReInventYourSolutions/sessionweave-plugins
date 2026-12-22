@@ -1,5 +1,16 @@
 "use strict";
 
+// ../core/src/tool-name.ts
+function displayTool(name) {
+  if (typeof name !== "string" || !name) return "tool";
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? `${m[2]} (${m[1]})` : name;
+}
+var OWN = /^(?:mcp__(?:plugin_sessionweave_sessionweave|sessionweave)__)?remote_(?:send|control)$/;
+function isOwnRemoteTool(name) {
+  return typeof name === "string" && OWN.test(name);
+}
+
 // src/paths.ts
 var import_node_child_process = require("node:child_process");
 var import_node_fs = require("node:fs");
@@ -139,7 +150,7 @@ function responseSummary(resp) {
 function toolEntry(p) {
   const args = inputSummary(p.tool_input);
   const res = responseSummary(p.tool_response);
-  return { role: "tool", text: `${p.tool_name ?? "tool"}${args ? ` ${args}` : ""}${res ? ` \u2192 ${res}` : ""}` };
+  return { role: "tool", text: `${displayTool(p.tool_name)}${args ? ` ${args}` : ""}${res ? ` \u2192 ${res}` : ""}` };
 }
 async function handleHook(p, deps) {
   if (!p || typeof p !== "object" || typeof p.hook_event_name !== "string") return null;
@@ -173,7 +184,7 @@ async function handleHook(p, deps) {
         await deps.call({
           op: "mirror",
           session_id: sid,
-          entries: [toolEntry(p)],
+          entries: isOwnRemoteTool(p.tool_name) ? [] : [toolEntry(p)],
           ...typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input } } : {}
         }, MIRROR_TIMEOUT_MS);
         return null;
@@ -182,7 +193,7 @@ async function handleHook(p, deps) {
         await deps.call({
           op: "mirror",
           session_id: sid,
-          entries: [{ role: "tool", text: `${toolEntry({ tool_name: p.tool_name, tool_input: p.tool_input }).text} \u2192 error: ${oneLine(err, 200)}` }],
+          entries: isOwnRemoteTool(p.tool_name) ? [] : [{ role: "tool", text: `${toolEntry({ tool_name: p.tool_name, tool_input: p.tool_input }).text} \u2192 error: ${oneLine(err, 200)}` }],
           ...typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input, failed: true } } : {}
         }, MIRROR_TIMEOUT_MS);
         return null;

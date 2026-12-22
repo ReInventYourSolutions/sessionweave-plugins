@@ -1,3 +1,4 @@
+import { displayTool, isOwnRemoteTool } from "@sessionweave/remote-core/tool-name";
 import { cleanStale, findClaudePid, writeCurrent, type PathOpts } from "./paths.ts";
 import { ipcCall, type HookReply, type HookRequest } from "./ipc.ts";
 import { socketPath } from "./paths.ts";
@@ -34,11 +35,11 @@ function responseSummary(resp: unknown): string {
   try { return oneLine(JSON.stringify(resp), 200); } catch { return ""; }
 }
 
-/** One transcript line for a finished tool call. */
+/** One transcript line for a finished tool call; none for this plugin's own tools (plumbing, not part of the conversation). */
 export function toolEntry(p: { tool_name?: string; tool_input?: unknown; tool_response?: unknown }): { role: "tool"; text: string } {
   const args = inputSummary(p.tool_input);
   const res = responseSummary(p.tool_response);
-  return { role: "tool", text: `${p.tool_name ?? "tool"}${args ? ` ${args}` : ""}${res ? ` → ${res}` : ""}` };
+  return { role: "tool", text: `${displayTool(p.tool_name)}${args ? ` ${args}` : ""}${res ? ` → ${res}` : ""}` };
 }
 
 /**
@@ -77,7 +78,7 @@ export async function handleHook(p: any, deps: HookDeps): Promise<object | null>
       }
       case "PostToolUse":
         await deps.call({
-          op: "mirror", session_id: sid, entries: [toolEntry(p)],
+          op: "mirror", session_id: sid, entries: isOwnRemoteTool(p.tool_name) ? [] : [toolEntry(p)],
           ...(typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input } } : {}),
         }, MIRROR_TIMEOUT_MS);
         return null;
@@ -85,7 +86,7 @@ export async function handleHook(p: any, deps: HookDeps): Promise<object | null>
         const err = typeof p.error === "string" ? p.error : "";
         await deps.call({
           op: "mirror", session_id: sid,
-          entries: [{ role: "tool", text: `${toolEntry({ tool_name: p.tool_name, tool_input: p.tool_input }).text} → error: ${oneLine(err, 200)}` }],
+          entries: isOwnRemoteTool(p.tool_name) ? [] : [{ role: "tool", text: `${toolEntry({ tool_name: p.tool_name, tool_input: p.tool_input }).text} → error: ${oneLine(err, 200)}` }],
           ...(typeof p.tool_name === "string" ? { tool: { name: p.tool_name, input: p.tool_input, failed: true } } : {}),
         }, MIRROR_TIMEOUT_MS);
         return null;

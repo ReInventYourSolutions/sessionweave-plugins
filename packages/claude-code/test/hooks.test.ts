@@ -110,3 +110,19 @@ test("PostToolUseFailure mirrors an error line and reports the tool as failed", 
   assert.deepEqual(req.tool, { name: "Bash", input: { command: "false" }, failed: true });
   assert.match(req.entries[0].text, /^Bash false → error: Exit code 1 boom/);
 });
+
+test("our own remote_control / remote_send tool calls are not mirrored; other tools show readably as `tool (server)`", async () => {
+  const a = mk();
+  for (const tool_name of ["mcp__plugin_sessionweave_sessionweave__remote_control", "mcp__plugin_sessionweave_sessionweave__remote_send"]) {
+    await handleHook({ ...base, hook_event_name: "PostToolUse", tool_name, tool_input: { action: "on" }, tool_response: "x" }, a.deps);
+  }
+  assert.equal(a.calls.length, 2);
+  for (const c of a.calls) assert.deepEqual((c.req as any).entries, [], "nothing mirrored");
+  assert.equal((a.calls[0]!.req as any).tool.name, "mcp__plugin_sessionweave_sessionweave__remote_control", "still told to the server (permission correlation)");
+  const b = mk();
+  await handleHook({ ...base, hook_event_name: "PostToolUse", tool_name: "mcp__github__create_issue", tool_input: { title: "t" }, tool_response: "ok" }, b.deps);
+  assert.equal((b.calls[0]!.req as any).entries[0].text, `create_issue (github) {"title":"t"} → ok`);
+  const c = mk();
+  await handleHook({ ...base, hook_event_name: "PostToolUseFailure", tool_name: "mcp__plugin_sessionweave_sessionweave__remote_send", tool_input: {}, error: "x" }, c.deps);
+  assert.deepEqual((c.calls[0]!.req as any).entries, []);
+});

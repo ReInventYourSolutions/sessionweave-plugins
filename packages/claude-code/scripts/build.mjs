@@ -15,7 +15,8 @@ const result = await build({
   platform: "node",
   format: "cjs",
   target: "node22",
-  alias: { "@sessionweave/remote-core": join(root, "../core/src/index.ts") },
+  // tool-name is a tiny leaf: the hook runner (started on every prompt and tool call) must not bundle the whole client
+  alias: { "@sessionweave/remote-core/tool-name": join(root, "../core/src/tool-name.ts"), "@sessionweave/remote-core": join(root, "../core/src/index.ts") },
   // ws loads these natively when present; its JS fallbacks are used otherwise.
   external: ["bufferutil", "utf-8-validate"],
   // keep the notices of the bundled MIT/ISC code (MCP SDK, ws, zod) at the end of each bundle

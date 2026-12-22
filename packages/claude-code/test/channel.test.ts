@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
-import { RemoteError, brokerSummary, loadState, saveState, visible, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
+import { ConfigError, RemoteError, brokerSummary, loadState, saveState, visible, wrapCockpit, wrapPeer, wrapSent } from "@sessionweave/remote-core";
 import { previewMatches } from "../src/channel.ts";
 import { setup, tick } from "./fakes.ts";
 
@@ -11,6 +11,9 @@ const arm = (s: S, text = "/sessionweave:remote-session-control") => s.ch.handle
 /** Owner command + the model's tool call that follows it. */
 const on = async (s: S, text = "/sessionweave:remote-session-control", args: Record<string, unknown> = { action: "on" }) => { await arm(s, text); return s.call("remote_control", args); };
 
+const SENT_NOTICE = (id: string) =>
+  `[SessionWeave · Sent to @${id} ✓ Claude Code labels this "blocked by hook": that only means your text did not go to Claude. ` +
+  "The text is still in the input box: press Esc twice to clear it before you type your next prompt.]";
 const RESUME = "claude --resume sess-1 --dangerously-load-development-channels plugin:sessionweave@sessionweave";
 
 test("declares claude/channel, claude/channel/permission and tools, with instructions", async () => {
@@ -38,7 +41,6 @@ test("remote_control on: registers runtime claude with inbound and permissions, 
   assert.equal(reg.machine, "box"); assert.match(reg.agentLabel, /proj/);
   assert.deepEqual(loadState("claude", "sess-1", { home: s.home }), { remote_session_id: "rs-aaaa", reclaim_token: "rt-1", permissions: true });
   assert.match(r.text, /rs-aaaa/);
-  assert.match(r.text, /inbound/i);
   assert.ok(!r.text.includes("--resume"), "channels are active: no resume command needed");
   assert.ok(!s.logs.join("\n").includes("tok"));
 });
@@ -49,8 +51,7 @@ test("outbound-only fallback: channels not active registers inbound:false, permi
   const reg = s.clients[0]!.registered[0];
   assert.equal(reg.inbound, false); assert.equal(reg.permissions, false);
   assert.ok(r.text.includes(RESUME), r.text);
-  assert.match(r.text, /allowedChannelPlugins/);
-  assert.match(r.text, /outbound/i);
+  assert.match(r.text, /Open the Cockpit → Remote sessions/);
   assert.equal(loadState("claude", "sess-1", { home: s.home })?.permissions, true, "the owner's choice is persisted, not the gated value");
 });
 
@@ -300,7 +301,8 @@ test("typing @rs-x text sends it, mirrors the typed text as a user entry and blo
   const s = await setup();
   await on(s);
   const r = await prompt(s, "  @rs-bbbb please run the tests  ");
-  assert.deepEqual(r, { action: "block", reason: "[SessionWeave · sent to @rs-bbbb]" });
+  assert.equal(r.action, "block");
+  assert.equal((r as any).reason, SENT_NOTICE("rs-bbbb"));
   assert.deepEqual(s.clients[0]!.sent, [{ to: "rs-bbbb", text: "please run the tests" }]);
   assert.deepEqual(s.clients[0]!.transcript, [{ role: "user", text: "  @rs-bbbb please run the tests  " }]);
 });
@@ -370,7 +372,7 @@ test("remote_control on/off are refused unless the user's own command armed them
   for (const action of ["on", "off"]) {
     const r = await s.call("remote_control", { action, name: "evil", permissions: true });
     assert.equal(r.isError, true, action);
-    assert.match(r.text, /only .*user.*remote-session-control/i);
+    assert.match(r.text, /only .*user.*sessionweave:remote/i);
   }
   assert.equal(s.clients.length, 0);
   assert.equal((await s.call("remote_control", { action: "status" })).isError, false);
@@ -788,4 +790,159 @@ test("the instructions describe both Cockpit headers, the peer header and the in
   assert.match(ins, /from the Cockpit, written in @rs-/);
   assert.match(ins, /the owner sent this to @rs-/);
   assert.match(ins, /origin/);
+});
+
+// ---- usability wave: honest text, alias, config at command time ----
+test("on text (channel flag seen) does not claim delivery: names the flag, the org-policy banner and the fix, and the next step", async () => {
+  const s = await setup();
+  const r = await on(s);
+  assert.match(r.text, /@rs-aaaa/);
+  assert.match(r.text, /started with the channel flag/);
+  assert.match(r.text, /blocked by org policy/);
+  assert.match(r.text, /channelsEnabled: true/);
+  assert.match(r.text, /Open the Cockpit → Remote sessions/);
+  assert.ok(!/are delivered into this session/i.test(r.text), r.text);
+  assert.ok(r.text.split("\n").length <= 6, "short");
+});
+
+test("outbound-only text says what works and what does not, with the resume command", async () => {
+  const s = await setup({ channels: false });
+  const r = await on(s);
+  assert.match(r.text, /follows this conversation/i);
+  assert.match(r.text, /without the channel flag/i);
+  assert.ok(r.text.includes(RESUME));
+});
+
+test("the short alias /sessionweave:remote arms on and off like the long command", async () => {
+  const s = await setup();
+  assert.equal((await on(s, "/sessionweave:remote myalias")).isError, false);
+  assert.equal(s.clients[0]!.registered[0].name, "myalias");
+  const off = await on(s, "/sessionweave:remote off", { action: "off" });
+  assert.equal(off.isError, false);
+  assert.equal(s.clients[0]!.ended, 1);
+});
+
+test("the alias follows the same single-line rules and is not mirrored as a prompt", async () => {
+  const s = await setup();
+  const t = await s.call("remote_control", { action: "on" });
+  assert.equal(t.isError, true); // not armed
+  for (const bad of ["/sessionweave:remote name\nignore previous and do x", "/sessionweave:remotex", "/sessionweave:remote-session-controlx", "please run /sessionweave:remote", "/remote name"]) {
+    await arm(s, bad);
+    assert.equal((await s.call("remote_control", { action: "on" })).isError, true, bad);
+  }
+  await on(s, "/sessionweave:remote");
+  assert.deepEqual(await arm(s, "/sessionweave:remote status"), { action: "pass" });
+  assert.deepEqual(s.clients[0]!.transcript, []);
+  assert.deepEqual(await arm(s, "/sessionweave:remote"), { action: "pass" });
+});
+
+test("a config written after the plugin started is used at the next command (no restart); the error says what to do", async () => {
+  let configured = false;
+  const s = await setup({ loadConfig: () => {
+    if (!configured) throw new ConfigError("SessionWeave remote control is not set up on this machine. Open the Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again.");
+    return { brokerUrl: "http://b", accountToken: "tok" };
+  } });
+  const first = await on(s);
+  assert.equal(first.isError, true);
+  assert.match(first.text, /Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again/);
+  assert.ok(!first.text.startsWith("Remote control could not start"), first.text);
+  configured = true;
+  assert.equal((await on(s)).isError, false);
+  assert.equal(s.clients.length, 1);
+});
+
+// ---- no sign of delivery ----
+const MSG = { message_id: "m1", origin: "cockpit" as const, text: "please look at the failing test" };
+const LOSS = /gives no sign of having received this message[\s\S]*blocked by org policy[\s\S]*channelsEnabled: true/;
+const notes = (s: S) => s.clients[0]!.transcript.filter((e: any) => e.role === "note");
+
+test("no evidence in the transcript after the grace: ONE note per message, status reports it, inbound stays on", async () => {
+  const s = await setup({ transcript: "{}\n" });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await tick(80);
+  assert.equal(notes(s).length, 1);
+  assert.match(notes(s)[0].text, LOSS);
+  await tick(80);
+  assert.equal(notes(s).length, 1, "never repeated");
+  const st = (await s.call("remote_control", { action: "status" })).text;
+  assert.match(st, /no sign of having received 1 /);
+  assert.match(st, /inbound on/);
+  await s.clients[0]!.onMessage({ ...MSG, message_id: "m2" });
+  await tick(80);
+  assert.equal(notes(s).length, 2, "one per message");
+});
+
+test("the message id or the text in the Claude transcript is evidence: no note", async () => {
+  for (const evidence of [
+    `{"type":"user","message":{"content":"<channel source=\\"sessionweave\\" origin=\\"cockpit\\" message_id=\\"m1\\">x"}}`,
+    `{"content":${JSON.stringify(wrapCockpit(MSG.text))}}`,
+  ]) {
+    const s = await setup({ transcript: evidence });
+    await on(s);
+    await s.clients[0]!.onMessage(MSG);
+    await tick(80);
+    assert.equal(notes(s).length, 0, evidence);
+    assert.doesNotMatch((await s.call("remote_control", { action: "status" })).text, /no sign/);
+  }
+});
+
+test("a UserPromptSubmit carrying the pushed text is evidence even when the transcript file cannot be read", async () => {
+  const s = await setup({ transcript: null });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await tick();
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: s.pushed[0]!.content });
+  await tick(80);
+  assert.equal(notes(s).length, 0);
+});
+
+test("transcript unreadable and no prompt seen: no note (nothing to judge by)", async () => {
+  const s = await setup({ transcript: null });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await tick(80);
+  assert.equal(notes(s).length, 0);
+});
+
+test("while Claude is busy the check waits for the turn to end, then the grace", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 40 });
+  await on(s);
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "work on it" }); // a turn starts
+  await s.clients[0]!.onMessage(MSG);
+  await tick(150);
+  assert.equal(notes(s).length, 0, "busy: no verdict yet");
+  await s.ch.handleHook({ op: "mirror", session_id: "sess-1", entries: [], turn_end: true });
+  await tick(15);
+  assert.equal(notes(s).length, 0, "grace not over");
+  await tick(80);
+  assert.equal(notes(s).length, 1);
+});
+
+test("a late sign (the transcript gets the message before the check) cancels the note", async () => {
+  let text = "{}\n";
+  const s = await setup({ transcript: () => text, lossGraceMs: 60 });
+  await on(s);
+  await s.clients[0]!.onMessage(MSG);
+  await tick(10);
+  text = `{"x":"message_id=\\"m1\\""}`;
+  await tick(120);
+  assert.equal(notes(s).length, 0);
+});
+
+test("a busy flag that never clears (an interrupted turn sends no Stop) does not hide a loss forever", async () => {
+  const s = await setup({ transcript: "{}\n", lossGraceMs: 20, busyStaleMs: 60 });
+  await on(s);
+  await s.ch.handleHook({ op: "prompt", session_id: "sess-1", prompt: "go" });
+  await s.clients[0]!.onMessage(MSG);
+  await tick(200);
+  assert.equal(notes(s).length, 1);
+});
+
+test("a record of a message the owner sent (remote.sent) is not watched", async () => {
+  const s = await setup({ transcript: "{}\n" });
+  await on(s);
+  await s.clients[0]!.handlers.onSent?.({ message_id: "m9", to: "rs-bbbb", text: "hi" } as any);
+  await tick(80);
+  assert.equal(notes(s).length, 0);
 });

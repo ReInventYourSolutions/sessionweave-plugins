@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -141,4 +141,17 @@ export function channelsActiveFor(pid: number, env: Record<string, string | unde
   if (env.SW_CLAUDE_CHANNELS === "0") return false;
   const args = readArgs(pid);
   return args ? parseChannelsArgs(args) : false;
+}
+
+/** The last `maxBytes` of a file as text, or null when it cannot be read (the Claude Code transcript can be large). */
+export function readTail(path: string, maxBytes = 8 * 1024 * 1024): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, maxBytes);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString("utf8");
+  } catch { return null; } finally { if (fd !== null) closeSync(fd); }
 }

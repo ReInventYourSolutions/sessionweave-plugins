@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { RemoteClient, loadConfig } from "@sessionweave/remote-core";
 import { createChannel } from "./channel.ts";
 import { startIpcServerWithRetry } from "./ipc.ts";
-import { channelsActiveFor, cleanStale, ensureDir, findClaudePid, readCurrent, socketPath } from "./paths.ts";
+import { channelsActiveFor, cleanStale, ensureDir, findClaudePid, readCurrent, readTail, socketPath } from "./paths.ts";
 
 // stdout belongs to the MCP protocol; everything we say goes to stderr (never tokens).
 const log = (m: string) => process.stderr.write(`[sessionweave] ${m}\n`);
@@ -22,6 +22,7 @@ const ch = createChannel({
   hostname: () => hostname(),
   channelsActive: () => channelsActive,
   readCurrent: () => readCurrent(claudePid),
+  readTranscript: (path) => readTail(path),
   sessionWaitMs: 15_000,
   log,
 });
