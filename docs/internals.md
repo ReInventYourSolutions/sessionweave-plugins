@@ -1,4 +1,6 @@
-# sessionweave-plugins
+# sessionweave-plugins: internals and reference
+
+The short guide (what it is, quick start, limits per runtime) is the [README](../README.md); this file is for people who change or audit the code.
 
 Runtime plugins that connect a running agent conversation (Claude Code, opencode, pi) to a
 [SessionWeave](https://github.com/ReInventYourSolutions/sessionweave-broker) broker for
@@ -23,8 +25,9 @@ remote session control: follow and drive the conversation from the Cockpit, and 
   - `RemoteError {code, status, message}`: every broker error is thrown with its code (`remote_session_not_found`, `remote_session_unreachable`, `rate_limited`, ...), never swallowed.
   - A `remote.renamed` event updates the client's current id and calls `persist`.
 - `wrapInbound(msg)` (use this for every `remote.message`): owner wording only for `origin === "cockpit"`; any other origin is a peer from `@unknown`. `wrapCockpit(text, from?)`, `wrapPeer({from_rsid, from_label, text})`, `wrapSent(rsid)`: the exact injected text. `wrapRemoteSent({to, text})`: the informational record for the `remote.sent` event (the owner wrote `@rs-x ...` in this conversation's Cockpit chat): `[SessionWeave · the owner sent this to @rs-x from this chat — its reply will arrive as a message from @rs-x.]` plus the escaped body; no action is requested. pi delivers it with `deliverAs: "nextTurn"` and opencode with a non-waking synthetic message (no turn is started); Claude Code has no such mode, so its channel message adds "This is only a record: no action is needed."
+- `displayTool(name)`: `mcp__<server>__<tool>` as `<tool> (<server>)`, any other name unchanged. `isOwnRemoteTool(name)`: this plugin's own `remote_send` / `remote_control` (bare, or as an MCP tool of the `sessionweave` / `plugin_sessionweave_sessionweave` server): their calls are plumbing and no runtime mirrors them to the transcript.
 - `parseMention(line)`: `@rs-<id> <text>` gives `{to: "rs-<id>", text}`, else null.
-- `loadState` / `saveState(runtime, conversationId, ...)`, `loadConfig` / `saveConfig`: files under `~/.sessionweave/remote/` (directories 0700, files 0600). `SW_URL` and `SW_ACCOUNT_TOKEN` override `config.json` (`{broker_url, account_token}`).
+- `loadState` / `saveState(runtime, conversationId, ...)`, `loadConfig` / `saveConfig`: files under `~/.sessionweave/remote/` (directories 0700, files 0600). `SW_URL` and `SW_ACCOUNT_TOKEN` override `config.json` (`{broker_url, account_token}`, written by the Cockpit's "Connect an agent" line). `loadConfig` reads the file on every call, so a config pasted while a runtime is running is used by the next command, no restart; when nothing is configured it throws a `ConfigError` whose message is the instruction shown to the user ("Open the Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again"). Token rotation: a new token cannot act for sessions registered by the old one until the plugin registers again (restart or resume).
 
 ## Security notes for plugin authors
 
