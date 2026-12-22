@@ -22,6 +22,15 @@ Then, once per machine: Cockpit → *Remote sessions → Connect an agent* → p
    ```
 
    To continue an older conversation add `--resume <session id>`; the same `@rs-…` ID comes back.
+   **Shorter start for Team and Enterprise** (from Claude Code's documentation, not tried yet): an admin can approve this plugin in managed settings. Then `claude --channels plugin:sessionweave@sessionweave` is enough, without the development flag and its confirmation. This list replaces Anthropic's default one, so also add any other channel plugin you use:
+
+   ```json
+   {
+     "channelsEnabled": true,
+     "allowedChannelPlugins": [{ "marketplace": "sessionweave", "plugin": "sessionweave" }]
+   }
+   ```
+
 2. Run `/sessionweave:remote` (or `/sessionweave:remote my-name`). The answer shows the ID. Open the Cockpit → Remote sessions.
 3. `/sessionweave:remote status` shows the state without changing anything, `/sessionweave:remote off` ends it, `help` shows the usage. `on`, `off`, `status` and `help` are command words, never session names. `--no-permissions` keeps tool approvals in the terminal only. The long form `/sessionweave:remote-session-control` is the same command.
 4. To message another session type `@rs-<id> your text` at the start of a prompt. The text is not sent to Claude. Claude Code shows "blocked by hook" and the plugin's `Sent to @rs-… ✓`; the text stays in the input box, so press **Esc twice** to clear it before your next prompt.
@@ -29,7 +38,7 @@ Then, once per machine: Cockpit → *Remote sessions → Connect an agent* → p
 
 ## What has been seen working
 
-Tested in a real Claude Code (2.1.x): installing the plugin, the commands, following the session in the Cockpit, and sending with `@rs-<id> text`. **Not seen working live: receiving Cockpit messages, approving tools from the Cockpit, and the "received" check behind the warning.** Channels were blocked by organisation policy in the account used, so these were tested only against a simulated Claude Code and follow Claude Code's documented channel contract. The warning may be wrong.
+Tested in a real Claude Code 2.1.355 on a Team account with `channelsEnabled: true`: installing the plugin, the commands, following the session, receiving Cockpit messages (idle and busy), allowing and denying a tool from the Cockpit, and an `@rs-…` question and answer between two sessions. The message and approval runs loaded the plugin from a local folder (`--plugin-dir`) and used the broker API directly instead of the Cockpit page. The delivery warning appeared when channels were blocked and stayed silent when messages arrived; it is still a guess from missing evidence, so it can be wrong.
 
 ## Limits
 
