@@ -1,0 +1,13 @@
+{
+  "name": "sessionweave",
+  "owner": { "name": "ReInventYourSolutions" },
+  "metadata": { "description": "SessionWeave remote session control for Claude Code" },
+  "plugins": [
+    {
+      "name": "sessionweave",
+      "source": "./packages/claude-code",
+      "description": "Follow and drive this Claude Code session from the SessionWeave Cockpit",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@sessionweave/opencode",
+  "version": "0.1.0",
+  "description": "opencode plugin: follow and drive an opencode session from the SessionWeave Cockpit",
+  "license": "Apache-2.0",
+  "type": "module",
+  "keywords": ["opencode-plugin"],
+  "engines": { "node": ">=22.19" },
+  "exports": { ".": "./src/plugin.ts", "./server": "./src/plugin.ts" },
+  "files": ["src", "README.md"],
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@sessionweave/remote-core": "0.1.0"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.6.0 <3",
+    "effect": "^4.0.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.1",
+    "@types/node": "^22.0.0",
+    "effect": "4.1.0",
+    "typescript": "^5.8.0"
+  }
+}

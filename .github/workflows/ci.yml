@@ -1,0 +1,26 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build --workspace @sessionweave/claude-code
+      - name: committed Claude Code bundles and THIRD_PARTY_NOTICES are current
+        run: |
+          git add --intent-to-add packages/claude-code/dist
+          git diff --exit-code -- packages/claude-code/dist
+      - run: npm run build --workspace @sessionweave/remote-core
+      - name: committed core build (loaded by pi and opencode) is current
+        run: git diff --exit-code -- packages/core/dist
+      - name: pi install from a git checkout works (production install, no build tools)
+        run: npm run check:git-install

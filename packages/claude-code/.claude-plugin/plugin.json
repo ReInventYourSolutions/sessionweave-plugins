@@ -1,0 +1,20 @@
+{
+  "name": "sessionweave",
+  "displayName": "SessionWeave remote control",
+  "version": "0.1.0",
+  "description": "Follow and drive this Claude Code session from the SessionWeave Cockpit, and exchange @rs-… messages with other sessions.",
+  "author": { "name": "ReInventYourSolutions" },
+  "homepage": "https://github.com/ReInventYourSolutions/sessionweave-plugins",
+  "repository": "https://github.com/ReInventYourSolutions/sessionweave-plugins",
+  "license": "Apache-2.0",
+  "keywords": ["sessionweave", "channel", "remote-control"],
+  "mcpServers": {
+    "sessionweave": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/channel.cjs"]
+    }
+  },
+  "channels": [
+    { "server": "sessionweave", "displayName": "SessionWeave" }
+  ]
+}
