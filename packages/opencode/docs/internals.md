@@ -10,12 +10,11 @@ Configure the broker once with the line the Cockpit gives you (Remote sessions â
 
 ```bash
 # from the npm registry (opencode installs it and edits the global config).
-# Needs both packages published: @sessionweave/remote-core first, then @sessionweave/opencode.
 opencode plugin add @sessionweave/opencode
 opencode plugin list
 ```
 
-A Git package specifier cannot work: the plugin is a subfolder of a monorepo and depends on `@sessionweave/remote-core`. Until the packages are on npm use one of the local forms below. Publishing: `npm publish -w packages/core` (its `prepack` builds `dist/`), then `npm publish -w packages/opencode`.
+A Git package specifier cannot work: the plugin is a subfolder of a monorepo and depends on `@sessionweave/remote-core`. For development use one of the local forms below. Publishing (`@sessionweave/remote-core` first when it changed): `npm publish -w packages/core` (its `prepack` builds `dist/`), then `npm publish -w packages/opencode`.
 
 Or add it by hand to the opencode config (`~/.config/opencode/opencode.json`, key `plugins`, plural):
 
