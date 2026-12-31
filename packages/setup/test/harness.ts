@@ -59,6 +59,23 @@ export class Harness {
   }
   save(url: string, token: string): void { this.writeConfig(JSON.stringify({ broker_url: url, account_token: token })); }
 
+  /** The command as its own process, with the real clock and network. `preload` is imported before it. */
+  cli(argv: string[], env: Record<string, string> = {}, preload?: string): Promise<{ code: number | null; signal: string | null; out: string; err: string }> {
+    const entry = new URL("../src/cli.ts", import.meta.url).pathname;
+    const flags = ["--experimental-strip-types", "--no-warnings", ...(preload ? ["--import", preload] : [])];
+    const child = spawn(process.execPath, [...flags, entry, ...argv], {
+      env: { HOME: this.home, PATH: this.bin, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000,
+    });
+    let out = "";
+    let err = "";
+    child.stdout!.on("data", (d) => (out += d));
+    child.stderr!.on("data", (d) => (err += d));
+    return new Promise((resolve) => child.on("close", (code, signal) => {
+      for (const secret of brokers.flatMap((b) => b.secrets)) assert.ok(!out.includes(secret) && !err.includes(secret), "a secret was printed");
+      resolve({ code, signal, out, err });
+    }));
+  }
+
   async run(argv: string[], opts: { stdin?: string; isTTY?: boolean; platform?: string } = {}): Promise<{ code: number; out: string; err: string }> {
     let out = "";
     let err = "";

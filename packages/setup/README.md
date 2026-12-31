@@ -21,12 +21,12 @@ Each step ends quickly, so an agent can run them one at a time and ask you in be
 | `plugin <claude\|opencode\|pi> [--yes]` | Shows the install commands; with `--yes` runs them. |
 | `status` | Broker, account, token check, pending login and plugins. |
 
-Without `--broker`, the broker is `SW_URL`, else the saved one, else `https://broker.sessionweave.com`. An approved token that is not confirmed is revoked by the next `login` after 15 minutes, or by a `login` for another broker. A `remote_owner` (Cockpit) token is never saved.
+Without `--broker`, the broker is `SW_URL`, else the one of the login in progress, else the saved one, else `https://broker.sessionweave.com`. An approved token that is not confirmed is revoked by the next `login` after 15 minutes, or by a `login` for another broker. A `remote_owner` (Cockpit) token is never saved.
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 an answer from you is needed, 4 still waiting for the approval.
 
 ## What it writes
 
-`~/.sessionweave/remote/config.json` holds the broker address and the token; while a login is in progress `pending-login.json` is next to it. Both are readable by you only. The command never prints a token. The saved token is used only for the broker saved with it; `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file.
+`~/.sessionweave/remote/config.json` holds the broker address and the token; while a login is in progress `pending-login.json` is next to it. Commands that change them take turns through `setup.lock`; one left behind by a stopped command is taken over. Both are readable by you only. The command never prints a token. The saved token is used only for the broker saved with it; `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file.
 
 License: Apache-2.0.

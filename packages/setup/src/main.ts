@@ -127,7 +127,7 @@ async function guidedLogin(io: Io, input: Input, ask: (question: string) => Prom
       if (outcome.code === 4) return 4;
       continue;
     } else if (outcome.need === "confirm") {
-      if (!(await ask(`Is the account ${outcome.account} on "${outcome.broker}" yours?`))) {
+      if (!(await ask(`Is the account "${outcome.account}" on "${outcome.broker}" yours?`))) {
         const rejected = await reject(io);
         return rejected.code;
       }

@@ -32,14 +32,15 @@ export async function plugin(io: Io, runtime: Runtime, yes: boolean): Promise<nu
     complain(io, "Run this in WSL.");
     return 1;
   }
-  if (!yes) {
-    say(io, "This will run:", ...installCommands(runtime), "Run it with --yes after the user agrees.");
-    return 3;
-  }
+  // Before asking the user to agree to something that cannot run.
   const file = findProgram(io, runtime);
   if (!file) {
     complain(io, `${runtime} is not on this machine's PATH.`);
     return 1;
+  }
+  if (!yes) {
+    say(io, "This will run:", ...installCommands(runtime), "Run it with --yes after the user agrees.");
+    return 3;
   }
   if (runtime === "opencode") {
     const { output } = await run(io, file, ["--version"], { timeout: QUERY_TIMEOUT_MS });

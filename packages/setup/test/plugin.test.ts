@@ -114,3 +114,12 @@ test("no command in the texts ends with a full stop", () => {
     }
   }
 });
+
+for (const name of Object.keys(COMMANDS) as Name[]) {
+  test(`plugin ${name}: a missing program is said before the user is asked to agree`, async () => {
+    const r = await new Harness().run(["plugin", name]);
+    assert.equal(r.code, 1);
+    assert.equal(r.err, `${name} is not on this machine's PATH.\n`);
+    assert.equal(r.out, "");
+  });
+}

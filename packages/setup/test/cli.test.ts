@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Readable } from "node:stream";
+import { Input, type Io } from "../src/io.ts";
 import { start } from "../src/start.ts";
 import { broker, Harness } from "./harness.ts";
 
@@ -53,7 +55,7 @@ test("in a terminal, no arguments goes through every step and installs only afte
   const declined = await h.run([], { isTTY: true, stdin: "y\n\n" });
   assert.equal(declined.code, 0);
   assert.match(declined.out, /Open this link/);
-  assert.match(declined.out, /Is the account ada on "[^"]+" yours\? \[y\/N\]/);
+  assert.match(declined.out, /Is the account "ada" on "[^"]+" yours\? \[y\/N\]/);
   assert.match(declined.out, /Connected to /);
   assert.match(declined.out, /Run these now\? \[y\/N\]/);
   assert.deepEqual(h.calls(), [["pi", "list"]]);
@@ -122,4 +124,12 @@ test("in a terminal, a token approved earlier that replaces another broker needs
   const yes = await h.run([], { isTTY: true, stdin: "y\ny\n" });
   assert.equal(yes.code, 0);
   assert.equal(h.config().broker_url, two.url);
+});
+
+test("echo is off before the hidden prompt appears", async () => {
+  const events: string[] = [];
+  const stdin = Object.assign(Readable.from([Buffer.from("x\r")]), { setRawMode: (raw: boolean) => events.push(`raw ${raw}`) });
+  const input = new Input({ stdin, stderr: { write: (s: string) => events.push(`write ${s}`) } } as unknown as Io);
+  assert.equal(await input.line("Paste: ", true), "x");
+  assert.deepEqual(events.slice(0, 2), ["raw true", "write Paste: "]);
 });

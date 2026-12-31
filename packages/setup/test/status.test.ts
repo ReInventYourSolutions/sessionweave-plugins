@@ -20,7 +20,6 @@ test("status: connected from the file, with the runtimes found on the PATH", asy
     ...stillMissing("claude").map((l) => `  ${l}`),
     "pi: plugin not installed",
     "  To install it: npx -y @sessionweave/setup plugin pi",
-    ...stillMissing("pi").map((l) => `  ${l}`),
     "",
   ].join("\n"));
   assert.deepEqual(h.calls(), [["claude", "plugin", "list", "--json"], ["pi", "list"]]);

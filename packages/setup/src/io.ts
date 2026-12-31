@@ -78,8 +78,9 @@ export class Input {
 
   async line(prompt: string, hidden = false): Promise<string> {
     const { stdin } = this.io;
-    this.io.stderr.write(prompt);
+    // The echo goes off first: what is typed as soon as the prompt shows stays hidden.
     if (hidden) stdin.setRawMode?.(true);
+    this.io.stderr.write(prompt);
     let typed = "";
     try {
       for (;;) {

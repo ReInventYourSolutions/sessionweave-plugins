@@ -17095,9 +17095,14 @@ function ensureDir(dir, root) {
 }
 function writeSecret(file, data) {
   const tmp = `${file}.${(0, import_node_crypto.randomBytes)(6).toString("hex")}.tmp`;
-  (0, import_node_fs.writeFileSync)(tmp, data, { mode: 384 });
-  (0, import_node_fs.chmodSync)(tmp, 384);
-  (0, import_node_fs.renameSync)(tmp, file);
+  try {
+    (0, import_node_fs.writeFileSync)(tmp, data, { mode: 384 });
+    (0, import_node_fs.chmodSync)(tmp, 384);
+    (0, import_node_fs.renameSync)(tmp, file);
+  } catch (e) {
+    (0, import_node_fs.rmSync)(tmp, { force: true });
+    throw e;
+  }
 }
 function fileName(conversationId) {
   const safe = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(conversationId) && !conversationId.includes("..");

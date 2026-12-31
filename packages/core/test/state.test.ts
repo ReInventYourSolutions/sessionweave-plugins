@@ -257,3 +257,11 @@ test("writePrivateFile takes a plain file name only", () => {
   const home = mkdtempSync(join(tmpdir(), "sw-private-"));
   for (const bad of ["../x", "a/b", "", "..", "."]) assert.throws(() => writePrivateFile(bad, "x", { home }));
 });
+
+test("a write that fails leaves no temporary file with the secret", () => {
+  const home = mkdtempSync(join(tmpdir(), "sw-private-"));
+  const dir = join(home, ".sessionweave", "remote");
+  mkdirSync(join(dir, "config.json", "x"), { recursive: true });
+  assert.throws(() => saveConfig({ broker_url: "https://b.example", account_token: "swa_x" }, { home }));
+  assert.deepEqual(readdirSync(dir), ["config.json"]);
+});

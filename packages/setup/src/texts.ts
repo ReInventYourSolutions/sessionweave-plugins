@@ -42,31 +42,36 @@ export function stillMissing(runtime: Runtime | "other", channelsVerified = CHAN
   }
 }
 
-export const linkLines = (url: string): string[] => [
+export const linkLines = (url: string, minutes: number): string[] => [
   "Open this link to connect this machine:",
   `  ${url}`,
-  `It works on any device for 15 minutes. After approving, run: ${SETUP} login --wait`,
+  `It works on any device for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. After approving, run: ${SETUP} login --wait`,
+  "Not connected yet: show this link to the user.",
 ];
 
-export const codeLines = (code: string): string[] => [
-  `Send the code ${code} to the broker's administrator, or give me a token if you have one.`,
+/** `tokenCommand`: how the user stores a token they already have, without it passing through the chat. */
+export const codeLines = (code: string, tokenCommand: string): string[] => [
+  `Send the code ${code} to the broker's administrator.`,
+  "If you already have a token, do not paste it in the chat. Run this yourself in a terminal, where the prompt is hidden:",
+  `  ${tokenCommand}`,
   `The request stays open for 24 hours. Then run: ${SETUP} login --wait`,
 ];
 
 /** `elsewhere`: the saved broker when it is another one, which confirming replaces. */
 export const confirmLines = (account: string, broker: string, replaces: boolean, elsewhere: string | null): string[] => [
-  `Approved for the account ${account} on the broker "${broker}". If that is yours, run: ${SETUP} login --confirm${elsewhere === null ? "" : " --replace"}`,
-  `If it is not, run: ${SETUP} login --reject`,
+  `Approved for the account "${account}" on the broker "${broker}".`,
+  `Ask the user whether this account is theirs. If yes, run: ${SETUP} login --confirm${elsewhere === null ? "" : " --replace"}`,
+  `If not, run: ${SETUP} login --reject`,
   ...(elsewhere === null ? [] : [`This machine is connected to ${elsewhere}. Confirming replaces that connection.`]),
   ...(replaces ? ["Confirming replaces this machine's current token and ends the remote sessions it registered."] : []),
 ];
 
 export const OLD_TOKEN_WORKS = "The old token still works. Revoke it in the Cockpit under My broker tokens.";
 
-/** One line for an error the broker answered with. `message` is already cleaned. */
-export function brokerErrorText(code: string, message: string): string {
+/** One line for an error the broker answered with. `message` is already cleaned; `again` starts a new login. */
+export function brokerErrorText(code: string, message: string, again: string): string {
   const texts: Record<string, string> = {
-    account_token_limit: "The account already has the maximum number of tokens. Revoke one in the Cockpit under My broker tokens, then run login again.",
+    account_token_limit: `The account already has the maximum number of tokens. Revoke one in the Cockpit under My broker tokens, then run: ${again}`,
     account_not_active: "The account is not active: the broker's administrator has to activate it.",
     account_not_found: "The account does not exist on this broker any more.",
     accounts_unavailable: "The broker cannot use accounts right now. Try again later.",

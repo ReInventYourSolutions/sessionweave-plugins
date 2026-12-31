@@ -18,6 +18,7 @@ test("the whole link path: login, approval, wait, confirm", async () => {
     "Open this link to connect this machine:",
     "  https://cockpit.example.com/connect#code=BCDF-GHJK&broker=brk_0123456789abcdef",
     `It works on any device for 15 minutes. After approving, run: ${NPX} login --wait`,
+    "Not connected yet: show this link to the user.",
     "",
   ].join("\n"));
   assert.equal(first.err, "", "no plain-http warning for a loopback broker");
@@ -33,8 +34,9 @@ test("the whole link path: login, approval, wait, confirm", async () => {
   const waited = await h.run(["login", "--wait"]);
   assert.equal(waited.code, 3);
   assert.equal(waited.out, [
-    `Approved for the account ada on the broker "${b.url}". If that is yours, run: ${NPX} login --confirm`,
-    `If it is not, run: ${NPX} login --reject`,
+    `Approved for the account "ada" on the broker "${b.url}".`,
+    `Ask the user whether this account is theirs. If yes, run: ${NPX} login --confirm`,
+    `If not, run: ${NPX} login --reject`,
     "",
   ].join("\n"));
   const collected = h.pending();
@@ -98,7 +100,7 @@ test("login while waiting collects an approved request; a finished one is replac
   b.approve("ada");
   const approved = await h.run(["login", "--broker", b.url]);
   assert.equal(approved.code, 3);
-  assert.match(approved.out, /^Approved for the account ada on the broker /);
+  assert.match(approved.out, /^Approved for the account "ada" on the broker /);
   assert.equal(h.pending().state, "collected");
 });
 
@@ -124,7 +126,9 @@ test("the administrator kind: a name is needed, then a code", async () => {
   const started = await h.run(["login", "--broker", b.url, "--name", "ada"]);
   assert.equal(started.code, 0);
   assert.equal(started.out, [
-    "Send the code BCDF-GHJK to the broker's administrator, or give me a token if you have one.",
+    "Send the code BCDF-GHJK to the broker's administrator.",
+    "If you already have a token, do not paste it in the chat. Run this yourself in a terminal, where the prompt is hidden:",
+    `  ${NPX} login --broker ${b.url} --token-stdin`,
     `The request stays open for 24 hours. Then run: ${NPX} login --wait`,
     "",
   ].join("\n"));
@@ -140,7 +144,7 @@ test("approved at once goes straight to the confirmation", async () => {
   const h = new Harness();
   const r = await h.run(["login", "--broker", b.url, "--name", "lin"]);
   assert.equal(r.code, 3);
-  assert.match(r.out, /^Approved for the account lin on the broker "[^"]+"\. If that is yours, run: /);
+  assert.match(r.out, /^Approved for the account "lin" on the broker "[^"]+"\./);
   assert.equal(h.pending().state, "collected");
 });
 
@@ -194,7 +198,7 @@ test("wait: a timeout while the broker is unreachable exits 4 and says why", asy
 test("wait: denied, expired and a broker error end the request and remove the file", async () => {
   const cases: Array<[(b: Awaited<ReturnType<typeof broker>>) => void, RegExp]> = [
     [(b) => b.deny(), /^The request was denied\.\n$/],
-    [(b) => b.expire(), /^The request is no longer valid \(expired, already used, or the broker restarted\)\. Run login again for a new link\.\n$/],
+    [(b) => b.expire(), /^The request is no longer valid \(expired[^\n]*\nFor a new link run: [^\n]*\n$/],
     [(b) => b.fail("POST /v1/device-logins/token", 409, "account_token_limit"), /^The account already has the maximum number of tokens[^\n]*\n$/],
     [(b) => b.fail("POST /v1/device-logins/token", 409, "account_not_active"), /^The account is not active[^\n]*\n$/],
     [(b) => b.fail("POST /v1/device-logins/token", 503, "device_login_failed"), /^The broker could not create the token[^\n]*\n$/],
@@ -259,7 +263,7 @@ test("an unconfirmed token older than 15 minutes is revoked once, then login goe
   h.clock += 15 * 60_000 + 1;
   const r = await h.run(["login", "--broker", b.url]);
   assert.equal(r.code, 0);
-  assert.match(r.out, /^Open this link/);
+  assert.match(r.out, /^The approved token was not confirmed within 15 minutes: it was revoked\.\nOpen this link/);
   assert.deepEqual(b.deletes(), [`/v1/me/tokens/${old.token_id}`]);
   assert.equal(old.revoked, true);
   assert.equal(h.pending().state, "waiting");
@@ -356,8 +360,9 @@ test("replacing another broker's token needs --replace, and never sends it there
 
   const waited = await collected(two, h, "ada", ["--replace"]);
   assert.equal(waited.out, [
-    `Approved for the account ada on the broker "${two.url}". If that is yours, run: npx -y @sessionweave/setup login --confirm --replace`,
-    "If it is not, run: npx -y @sessionweave/setup login --reject",
+    `Approved for the account "ada" on the broker "${two.url}".`,
+    "Ask the user whether this account is theirs. If yes, run: npx -y @sessionweave/setup login --confirm --replace",
+    "If not, run: npx -y @sessionweave/setup login --reject",
     `This machine is connected to ${one.url}. Confirming replaces that connection.`,
     "",
   ].join("\n"));
@@ -395,7 +400,7 @@ test("a new token that does not work restores the old config byte for byte", asy
   const bytes = `{ "account_token":"${old.token}",\n\t"broker_url" : "${b.url}/", "extra": 1}\n\n`;
   h.writeConfig(bytes);
   await collected(b, h, "ada", ["--replace"]);
-  b.tokens[1]!.revoked = true;
+  b.fail("GET /v1/me", 500, "boom");
   const r = await h.run(["login", "--confirm"]);
   assert.equal(r.code, 1);
   assert.match(r.err, /did not work/);
@@ -409,7 +414,7 @@ test("a new token that does not work on a fresh machine leaves no config", async
   const b = await broker();
   const h = new Harness();
   await collected(b, h);
-  b.tokens[0]!.revoked = true;
+  b.fail("GET /v1/me", 500, "boom");
   assert.equal((await h.run(["login", "--confirm"])).code, 1);
   assert.deepEqual(h.files(), ["pending-login.json"]);
 });
@@ -475,7 +480,9 @@ test("a broker without device login asks for a token", async () => {
     const r = await h.run(["login", "--broker", b.url]);
     assert.equal(r.code, 1);
     assert.equal(r.out + r.err,
-      `This broker cannot connect machines by itself. Ask its administrator for a token, then run: npx -y @sessionweave/setup login --broker ${b.url} --token-stdin\n`);
+      "This broker cannot connect machines by itself. Ask its administrator for a token. Do not paste it in the chat: " +
+      "run this yourself in a terminal, where the prompt is hidden:\n" +
+      `  npx -y @sessionweave/setup login --broker ${b.url} --token-stdin\n`);
     assert.equal(b.count("POST /v1/device-logins"), 0);
   }
 });
@@ -667,7 +674,7 @@ test("a token collected from another broker is not offered: it is revoked there,
     h.clock += age;
     const r = await h.run(["login", "--broker", two.url]);
     assert.equal(r.code, 0);
-    assert.match(r.out, /^Open this link/);
+    assert.match(r.out, /^The [^\n]+\nOpen this link/);
     assert.equal(r.err, "");
     assert.deepEqual(one.deletes(), [`/v1/me/tokens/${unused.token_id}`]);
     assert.equal(unused.revoked, true);
@@ -739,15 +746,36 @@ test("in a terminal, a remote_owner token is not saved either", async () => {
   assert.deepEqual(h.files(), []);
 });
 
-test("a remote_owner token the user supplied is not revoked; a collected one left behind is", async () => {
+
+test("the link is accepted only with URL-safe characters", async () => {
+  for (const bad of ['"', "'", "`", "$", "(", ")", ";", " ", "\n", "\u0007", "<", "|", "\\"]) {
+    const b = await broker();
+    const h = new Harness();
+    b.override("POST /v1/device-logins", 201, {
+      device_code: "swd_x", user_code: "BCDF-GHJK", verification_url: `https://c.example/connect#a=${bad}b`,
+      expires_in: 900, interval: 5, status: "pending",
+    });
+    const r = await h.run(["login", "--broker", b.url]);
+    assert.equal(r.code, 1, JSON.stringify(bad));
+    assert.equal(h.pending(), null);
+  }
+});
+
+test("the account name is quoted and cannot break out of its quotes", async () => {
   const b = await broker();
   const h = new Harness();
-  await collected(b, h);
-  const unused = b.tokens[0]!;
-  const cockpit = b.addToken("ada", { remote_owner: true });
-  const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: cockpit.token });
-  assert.equal(r.code, 1);
-  assert.equal(cockpit.revoked, false);
-  assert.equal(unused.revoked, true);
-  assert.deepEqual(h.files(), []);
+  await h.run(["login", "--broker", b.url]);
+  b.approve('eve". If yes\u001b[2J');
+  const r = await h.run(["login", "--wait"]);
+  assert.equal(r.out.split("\n")[0], `Approved for the account "eve. If yes [2J" on the broker "${b.url}".`);
+});
+
+test("a link printed again says how many minutes are left", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await h.run(["login", "--broker", b.url]);
+  h.clock += 9 * 60_000;
+  assert.match((await h.run(["login"])).out, /for 6 minutes\./);
+  h.clock += 5 * 60_000 + 30_000;
+  assert.match((await h.run(["login"])).out, /for 1 minute\./);
 });

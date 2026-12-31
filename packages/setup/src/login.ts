@@ -4,7 +4,10 @@ import { dirname } from "node:path";
 import { configPath, loadConfig, sameBroker, saveConfig, writePrivateFile } from "@sessionweave/remote-core";
 import { Broker, BrokerError, brokerAddress, forCommand, isTransient, NetworkError, type Me } from "./api.ts";
 import { clean, complain, say, type Io } from "./io.ts";
-import { deletePending, readPending, readSaved, writePending, type Collected, type Waiting } from "./pending.ts";
+import { withLock } from "./lock.ts";
+import {
+  currentPending, deletePending, readPending, readSaved, samePending, writePending, type Collected, type Pending, type Waiting,
+} from "./pending.ts";
 import { brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, linkLines, OLD_TOKEN_WORKS, SETUP } from "./texts.ts";
 
 export const DEFAULT_WAIT_SECONDS = 90;
@@ -18,13 +21,26 @@ export interface Options { broker?: string; name?: string; replace?: boolean }
 const DONE: Outcome = { code: 0 };
 const FAILED: Outcome = { code: 1 };
 
-/** `--broker`, else SW_URL, else the saved one, else the public broker. */
-function chosenBroker(io: Io, flag: string | undefined): Broker {
-  return new Broker(io, flag ?? (io.env.SW_URL?.trim() || readSaved(io.home).brokerUrl || DEFAULT_BROKER));
+/** `--broker`, else SW_URL: the broker the caller names. */
+function namedBroker(io: Io, flag: string | undefined): string | undefined {
+  return flag ?? (io.env.SW_URL?.trim() || undefined);
 }
 
-/** False, after saying why, when nothing could be saved. */
-function canSave(io: Io): boolean {
+/** The named one, else the one of the pending request, else the saved one, else the public broker. */
+export function brokerUrl(io: Io, flag: string | undefined, pending: Pending | null): string {
+  return namedBroker(io, flag) ?? pending?.broker_url ?? (readSaved(io.home).brokerUrl || DEFAULT_BROKER);
+}
+
+/** The command that starts a new login at this broker. */
+export function loginCommand(url: string): string {
+  if (sameBroker(url, DEFAULT_BROKER)) return `${SETUP} login`;
+  let base: string;
+  try { base = brokerAddress(url); } catch { return `${SETUP} login`; }
+  return `${SETUP} login --broker ${forCommand(base)}`;
+}
+
+/** False, after saying why, when nothing could be written. */
+function canSave(io: Io, consequence: string): boolean {
   const probe = `.write-test-${process.pid}`;
   const dir = dirname(configPath({ home: io.home }));
   try {
@@ -32,10 +48,15 @@ function canSave(io: Io): boolean {
     rmSync(`${dir}/${probe}`);
     return true;
   } catch (e) {
-    complain(io, `Cannot write ${dir}: ${clean((e as NodeJS.ErrnoException).code ?? (e as Error).message)}. Nothing was requested.`);
+    complain(io, `Cannot write ${dir}: ${reason(e)}. ${consequence}`);
     return false;
   }
 }
+
+const reason = (e: unknown): string => clean((e as NodeJS.ErrnoException).code ?? (e as Error).message);
+
+const NOT_REQUESTED = "Nothing was requested.";
+const NOT_CHANGED = "Nothing was changed.";
 
 /** The saved broker when it is not this one. */
 function otherSaved(io: Io, base: string): string | null {
@@ -68,23 +89,32 @@ const unrevoked = (url: string): string =>
   `The unconfirmed token for "${clean(url)}" could not be revoked: it still works. Revoke it in that broker's Cockpit under My broker tokens.`;
 
 export async function login(io: Io, opts: Options): Promise<Outcome> {
-  const broker = chosenBroker(io, opts.broker);
-  if (!canSave(io)) return FAILED;
+  const named = namedBroker(io, opts.broker);
+  if (named !== undefined) brokerAddress(named);
+  if (!canSave(io, NOT_REQUESTED)) return FAILED;
+  const outcome = await withLock(io, () => request(io, opts));
+  // Approved at once: the token is collected as --wait does, which takes the lock itself.
+  return outcome === "approved" ? wait(io, DEFAULT_WAIT_SECONDS) : outcome;
+}
 
-  const pending = readPending(io.home);
-  if (pending?.state === "collected") {
-    // A token is offered only to who asks for its broker, and only while it is fresh.
-    if (sameBroker(pending.broker_url, broker.base) && io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) {
-      return askToConfirm(io, pending);
-    }
-    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
-    deletePending(io.home);
-  } else if (pending) {
-    if (sameBroker(pending.broker_url, broker.base)) {
+async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
+  const { pending } = currentPending(io.home);
+  const broker = new Broker(io, brokerUrl(io, opts.broker, pending));
+  if (pending) {
+    const same = sameBroker(pending.broker_url, broker.base);
+    if (pending.state === "collected") {
+      // A token is offered only to who asks for its broker, and only while it is fresh.
+      if (same && io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) return askToConfirm(io, pending);
+      if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
+      else if (same) say(io, "The approved token was not confirmed within 15 minutes: it was revoked.");
+      else say(io, `The token approved on "${clean(pending.broker_url)}" was never confirmed: it was revoked.`);
+    } else if (same) {
       const resumed = await resume(io, pending);
       if (resumed) return resumed;
+    } else {
+      say(io, `The request waiting for "${clean(pending.broker_url)}" was dropped.`);
     }
-    deletePending(io.home);
+    if (samePending(readPending(io.home), pending)) deletePending(io.home);
   }
 
   if (!opts.replace) {
@@ -99,9 +129,8 @@ export async function login(io: Io, opts: Options): Promise<Outcome> {
 
   const info = await broker.info();
   if (info.capabilities?.device_login !== true) {
-    const replace = otherSaved(io, broker.base) ? " --replace" : "";
-    complain(io, "This broker cannot connect machines by itself. Ask its administrator for a token, then run: " +
-      `${SETUP} login --broker ${forCommand(broker.base)}${replace} --token-stdin`);
+    complain(io, "This broker cannot connect machines by itself. Ask its administrator for a token. Do not paste it in the chat: " +
+      "run this yourself in a terminal, where the prompt is hidden:", `  ${tokenCommand(io, broker.base)}`);
     return { code: 1, need: "token" };
   }
   if (!info.login_url && !opts.name) {
@@ -116,18 +145,21 @@ export async function login(io: Io, opts: Options): Promise<Outcome> {
     runtime: io.env.CLAUDECODE ? "claude" : "",
     ...(opts.name ? { account_name: opts.name } : {}),
   });
-  const request = asWaiting(io, broker.base, answer);
-  writePending(request, io.home);
-  if (answer.status === "approved") return wait(io, DEFAULT_WAIT_SECONDS);
-  return showRequest(io, request);
+  const asked = asWaiting(io, broker.base, answer);
+  writePending(asked, io.home);
+  return answer.status === "approved" ? "approved" : showRequest(io, asked);
 }
+
+const tokenCommand = (io: Io, base: string): string =>
+  `${SETUP} login --broker ${forCommand(base)}${otherSaved(io, base) ? " --replace" : ""} --token-stdin`;
 
 /** The broker's answer to a new request. Its link and code are printed, so their shape is checked. */
 function asWaiting(io: Io, base: string, a: any): Waiting {
   const link = a.verification_url ?? null;
   const code = a.user_code ?? null;
   const good = typeof a.device_code === "string" && /^[!-~]+$/.test(a.device_code) &&
-    (link === null || (typeof link === "string" && /^https?:\/\/[!-~]+$/.test(link))) &&
+    // Characters of a URL only: the link is shown to a user, and may be handed to a shell.
+    (link === null || (typeof link === "string" && /^https?:\/\/[A-Za-z0-9._~:/?#[\]@!&*+,=%-]+$/.test(link))) &&
     (code === null || (typeof code === "string" && /^[A-Z-]{4,16}$/.test(code))) &&
     (a.status === "approved" || (a.status === "pending" && (link !== null || code !== null)));
   if (!good) throw new NetworkError(`${base} sent an answer that this version does not understand.`);
@@ -139,50 +171,88 @@ function asWaiting(io: Io, base: string, a: any): Waiting {
 }
 
 function showRequest(io: Io, p: Waiting): Outcome {
-  say(io, ...(p.verification_url ? linkLines(clean(p.verification_url, 2000)) : codeLines(clean(p.user_code))));
+  const minutes = Math.max(1, Math.ceil((p.expires_at_ms - io.now()) / 60_000));
+  say(io, ...(p.verification_url
+    ? linkLines(clean(p.verification_url, 2000), minutes)
+    : codeLines(clean(p.user_code), tokenCommand(io, p.broker_url))));
   return { code: 0, need: "waiting" };
+}
+
+/** One question to the broker. Only an answer of the contract counts: anything else decides nothing. */
+async function ask(broker: Broker, deviceCode: string): Promise<any> {
+  const a = await broker.poll(deviceCode);
+  if (a.status === "pending" || a.status === "denied" || a.status === "expired") return a;
+  if (a.status === "approved" && typeof a.token === "string" && TOKEN_RE.test(a.token) && typeof a.token_id === "string" &&
+      typeof a.account_id === "string" && typeof a.account_name === "string") return a;
+  throw new NetworkError(`${broker.base} did not answer like a SessionWeave broker.`);
 }
 
 /** A request already open: ask once. Null when it is over and a new one can start. */
 async function resume(io: Io, p: Waiting): Promise<Outcome | null> {
+  const broker = new Broker(io, p.broker_url);
   let answer: any;
   try {
-    answer = await new Broker(io, p.broker_url).poll(p.device_code);
+    answer = await ask(broker, p.device_code);
   } catch (e) {
     if (isTransient(e)) {
       complain(io, `Could not ask the broker: ${describe(e)}`);
       return showRequest(io, p);
     }
     if (!(e instanceof BrokerError)) throw e;
-    complain(io, describe(e));
+    complain(io, describe(e, loginCommand(p.broker_url)));
     return null;
   }
   if (answer.status === "pending") return showRequest(io, p);
-  if (answer.status === "approved") return collect(io, p.broker_url, answer);
+  if (answer.status === "approved") return collect(io, p, answer);
   return null;
 }
 
 /** One line for anything that went wrong with the broker. */
-export function describe(e: unknown): string {
+export function describe(e: unknown, again = `${SETUP} login`): string {
   if (e instanceof BrokerError) {
-    return e.code ? brokerErrorText(e.code, clean(e.message)) : `The broker answered with an error: ${clean(e.message)}`;
+    return e.code ? brokerErrorText(e.code, clean(e.message), again) : `The broker answered with an error: ${clean(e.message)}`;
   }
   return clean((e as Error).message, 400);
 }
 
+/** Another command ended or replaced the request while this one was asking about it. */
+async function endedElsewhere(io: Io, now: Pending | null): Promise<Outcome> {
+  if (now?.state === "collected") return askToConfirm(io, now);
+  complain(io, "Another setup command changed the login request. Run this command again.");
+  return FAILED;
+}
+
+/** The broker ended this request: its file goes, unless it holds another one by now. */
+async function end(io: Io, p: Waiting, ...lines: string[]): Promise<Outcome> {
+  const now = readPending(io.home);
+  if (!samePending(now, p)) return endedElsewhere(io, now);
+  deletePending(io.home);
+  complain(io, ...lines);
+  return FAILED;
+}
+
 /** Keep the handed-over token before saying anything: it is given only once. */
-async function collect(io: Io, base: string, a: any): Promise<Outcome> {
-  if (typeof a.token !== "string" || !TOKEN_RE.test(a.token) || typeof a.token_id !== "string" ||
-      typeof a.account_id !== "string" || typeof a.account_name !== "string") {
-    deletePending(io.home);
-    complain(io, "The broker sent an answer that this version does not understand. Run login again.");
-    return FAILED;
-  }
+async function collect(io: Io, p: Waiting, a: any): Promise<Outcome> {
   const collected: Collected = {
-    broker_url: base, state: "collected", token: a.token, token_id: a.token_id, account_id: a.account_id,
+    broker_url: p.broker_url, state: "collected", token: a.token, token_id: a.token_id, account_id: a.account_id,
     account_name: clean(a.account_name, 64), collected_at_ms: io.now(),
   };
-  writePending(collected, io.home);
+  const now = readPending(io.home);
+  if (!samePending(now, p)) {
+    // There is no place for this token any more.
+    if (!(await revokeCollected(io, collected))) complain(io, unrevoked(p.broker_url));
+    return endedElsewhere(io, now);
+  }
+  try {
+    writePending(collected, io.home);
+  } catch (e) {
+    const revoked = await revokeCollected(io, collected);
+    complain(io, `The approved token could not be kept (${reason(e)}).${revoked ? " It was revoked." : ""}`);
+    if (!revoked) complain(io, unrevoked(p.broker_url));
+    try { deletePending(io.home); } catch { /* the same trouble: the request is used up anyway */ }
+    complain(io, `When that is solved, run: ${loginCommand(p.broker_url)}`);
+    return FAILED;
+  }
   return askToConfirm(io, collected);
 }
 
@@ -194,54 +264,70 @@ async function askToConfirm(io: Io, p: Collected): Promise<Outcome> {
       replaces = (await new Broker(io, saved.brokerUrl).me(saved.token)).account_id === p.account_id;
     } catch { /* the saved token cannot be checked: nothing to add */ }
   }
-  const account = clean(p.account_name, 64);
+  // It is printed between quotes.
+  const account = clean(p.account_name, 64).replaceAll('"', "");
   const broker = clean(p.broker_url);
   const elsewhere = otherSaved(io, p.broker_url);
   say(io, ...confirmLines(account, broker, replaces, elsewhere === null ? null : shownAddress(elsewhere)));
   return { code: 3, need: "confirm", account, broker };
 }
 
+/** This token is already the saved one: a `--confirm` was stopped before it could say so. */
+function alreadyInUse(io: Io, p: Collected): Outcome {
+  say(io, `Connected to ${clean(p.broker_url)} as ${clean(p.account_name, 64)}.`);
+  return DONE;
+}
+
 export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
-  const pending = readPending(io.home);
-  if (!pending) {
-    complain(io, `There is no login request to wait for. Run: ${SETUP} login`);
-    return FAILED;
-  }
-  if (pending.state === "collected") return askToConfirm(io, pending);
-  const broker = new Broker(io, pending.broker_url);
   const deadline = io.now() + timeoutSeconds * 1000;
+  if (!canSave(io, NOT_CHANGED)) return FAILED;
+  const first = await withLock(io, async (): Promise<Outcome | Waiting> => {
+    const { pending, inUse } = currentPending(io.home);
+    if (inUse) return alreadyInUse(io, inUse);
+    if (pending?.state === "collected") return askToConfirm(io, pending);
+    if (pending) return pending;
+    complain(io, `There is no login request to wait for. Run: ${loginCommand(brokerUrl(io, undefined, null))}`);
+    return FAILED;
+  });
+  if ("code" in first) return first;
+  const broker = new Broker(io, first.broker_url);
   let interval = 5;
   for (;;) {
-    let failure = "";
-    try {
-      const answer = await broker.poll(pending.device_code);
-      if (answer.status === "approved") return await collect(io, broker.base, answer);
-      if (answer.status !== "pending") {
-        deletePending(io.home);
-        complain(io, answer.status === "denied"
-          ? "The request was denied."
-          : "The request is no longer valid (expired, already used, or the broker restarted). Run login again for a new link.");
-        return FAILED;
-      }
-      interval = Math.min(Math.max(Number(answer.interval) || 5, 1), 60);
-    } catch (e) {
-      if (!isTransient(e)) {
-        if (e instanceof BrokerError) {
-          deletePending(io.home);
-          complain(io, describe(e));
-          return FAILED;
-        }
-        throw e;
-      }
-      failure = describe(e);
-    }
-    if (io.now() + interval * 1000 > deadline) {
-      if (failure) complain(io, `The last attempt failed: ${failure}`);
+    // The lock is held for the question and what follows from the answer, never while sleeping.
+    const step = await withLock(io, () => poll(io, broker, first.device_code));
+    if ("done" in step) return step.done;
+    interval = step.interval ?? interval;
+    const left = deadline - io.now();
+    if (left <= 0) {
+      if (step.failure) complain(io, `The last attempt failed: ${step.failure}`);
       say(io, "Not approved yet. Run this again to keep waiting.");
       return { code: 4, need: "waiting" };
     }
-    await io.sleep(interval * 1000);
+    await io.sleep(Math.min(interval * 1000, left));
   }
+}
+
+async function poll(io: Io, broker: Broker, deviceCode: string): Promise<{ done: Outcome } | { interval?: number; failure?: string }> {
+  const { pending } = currentPending(io.home);
+  if (pending?.state !== "waiting" || pending.device_code !== deviceCode) return { done: await endedElsewhere(io, pending) };
+  const again = loginCommand(pending.broker_url);
+  let answer: any;
+  try {
+    answer = await ask(broker, deviceCode);
+  } catch (e) {
+    if (isTransient(e)) return { failure: describe(e) };
+    if (!(e instanceof BrokerError)) throw e;
+    return { done: await end(io, pending, describe(e, again)) };
+  }
+  if (answer.status === "approved") return { done: await collect(io, pending, answer) };
+  if (answer.status === "pending") return { interval: Math.min(Math.max(Number(answer.interval) || 5, 1), 60) };
+  if (answer.status === "denied") return { done: await end(io, pending, "The request was denied.") };
+  return {
+    done: await end(io, pending,
+      "The request is no longer valid (expired, already used, or the broker restarted). " +
+      "If you did approve it, an unused token may be listed in the Cockpit under My broker tokens.",
+      `For a new link run: ${again}`),
+  };
 }
 
 /**
@@ -254,29 +340,48 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
   try {
     me = await broker.me(token);
   } catch (e) {
-    if (collected) complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
-    else complain(io, e instanceof BrokerError && e.status === 401 ? "The broker refused this token. Nothing was saved." : describe(e));
+    const refused = e instanceof BrokerError && e.status === 401;
+    if (!collected) {
+      complain(io, refused ? "The broker refused this token. Nothing was saved." : describe(e));
+    } else if (refused) {
+      deletePending(io.home);
+      complain(io, "The approved token no longer works: the broker refused it. The previous configuration is unchanged.",
+        `Log in again with: ${loginCommand(base)}`);
+    } else {
+      complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
+    }
     return FAILED;
   }
-  if (me.remote_owner) return refuseCockpitToken(io, token, collected);
+  if (me.remote_owner) return refuseCockpitToken(io, collected);
   const old = readSaved(io.home);
+  const pending = readPending(io.home);
+  // An approved token the user's own one makes useless. The saved one is never among them.
+  const unused = pending?.state === "collected" && pending.token !== token && pending.token !== old.token ? pending : null;
   saveConfig({ broker_url: base, account_token: token }, { home: io.home });
+  // At once: the same token must not be both saved and pending, where a later command would revoke it.
+  if (!unused) deletePending(io.home);
   if (old.token && old.token !== token && !(await retire(io, old, broker, token, me))) say(io, OLD_TOKEN_WORKS);
-  deletePending(io.home);
+  if (unused) {
+    if (!(await revokeCollected(io, unused))) complain(io, unrevoked(unused.broker_url));
+    deletePending(io.home);
+  }
   say(io, `Connected to ${base} as ${me.name}.`);
   if (io.env.SW_URL || io.env.SW_ACCOUNT_TOKEN) say(io, "Note: SW_URL / SW_ACCOUNT_TOKEN in the environment override the saved file.");
   return DONE;
 }
 
-/** A `remote_owner` token answers permission prompts: an agent must not hold one. One this setup collected is revoked. */
-async function refuseCockpitToken(io: Io, token: string, collected: boolean): Promise<Outcome> {
+/**
+ * A `remote_owner` token answers permission prompts: an agent must not hold one. One this setup collected is revoked;
+ * after one the user gave, the pending request stays as it is.
+ */
+async function refuseCockpitToken(io: Io, collected: boolean): Promise<Outcome> {
   complain(io, "This is a Cockpit token (remote_owner). It must not be stored on an agent's machine. Create an ordinary token instead.");
   const pending = readPending(io.home);
-  if (pending?.state === "collected" && (collected || pending.token !== token)) {
-    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
-    else if (collected) complain(io, "The token was revoked.");
+  if (collected && pending?.state === "collected") {
+    if (await revokeCollected(io, pending)) complain(io, "The token was revoked.");
+    else complain(io, unrevoked(pending.broker_url));
+    deletePending(io.home);
   }
-  deletePending(io.home);
   return FAILED;
 }
 
@@ -299,52 +404,60 @@ async function retire(io: Io, old: { brokerUrl: string; token: string }, broker:
 }
 
 export async function confirm(io: Io, replace = false): Promise<Outcome> {
-  const pending = readPending(io.home);
-  if (pending?.state === "collected") {
-    const elsewhere = otherSaved(io, pending.broker_url);
-    if (elsewhere && !replace) return refuseReplace(io, elsewhere, pending.broker_url);
-    return save(io, pending.broker_url, pending.token, true);
-  }
-  complain(io, pending
-    ? `Nothing to confirm yet: the request is not approved. Run: ${SETUP} login --wait`
-    : `There is nothing to confirm. Run: ${SETUP} login`);
-  return FAILED;
+  if (!canSave(io, NOT_CHANGED)) return FAILED;
+  return withLock(io, async () => {
+    const { pending, inUse } = currentPending(io.home);
+    if (inUse) return alreadyInUse(io, inUse);
+    if (pending?.state === "collected") {
+      const elsewhere = otherSaved(io, pending.broker_url);
+      if (elsewhere && !replace) return refuseReplace(io, elsewhere, pending.broker_url);
+      return save(io, pending.broker_url, pending.token, true);
+    }
+    complain(io, pending
+      ? `Nothing to confirm yet: the request is not approved. Run: ${SETUP} login --wait`
+      : `There is nothing to confirm. Run: ${loginCommand(brokerUrl(io, undefined, null))}`);
+    return FAILED;
+  });
 }
 
 export async function reject(io: Io): Promise<Outcome> {
-  const pending = readPending(io.home);
-  if (pending?.state !== "collected") {
-    complain(io, "There is nothing to reject: no approved token is waiting.");
-    return FAILED;
-  }
-  if (!(await revokeCollected(io, pending))) {
-    complain(io, "The token could not be revoked and was not saved as this machine's token. Run the same command again, " +
-      "or revoke it in the Cockpit under My broker tokens.");
-    return FAILED;
-  }
-  deletePending(io.home);
-  say(io, "Rejected: the token was revoked and nothing was saved.");
-  return DONE;
+  if (!canSave(io, NOT_CHANGED)) return FAILED;
+  return withLock(io, async () => {
+    const { pending, inUse } = currentPending(io.home);
+    if (inUse) {
+      complain(io, "This token is already this machine's token, so it was not revoked.");
+      return FAILED;
+    }
+    if (pending?.state !== "collected") {
+      complain(io, "There is nothing to reject: no approved token is waiting.");
+      return FAILED;
+    }
+    if (!(await revokeCollected(io, pending))) {
+      complain(io, "The token could not be revoked and was not saved as this machine's token. Run the same command again, " +
+        "or revoke it in the Cockpit under My broker tokens.");
+      return FAILED;
+    }
+    deletePending(io.home);
+    say(io, "Rejected: the token was revoked and nothing was saved.");
+    return DONE;
+  });
 }
 
 /** `read` gives what the user typed or piped, or null when it was too long. It is not called if nothing can be saved. */
 export async function tokenLogin(io: Io, opts: Options, read: () => Promise<string | null>): Promise<Outcome> {
-  const broker = chosenBroker(io, opts.broker);
-  if (!canSave(io)) return FAILED;
-  const elsewhere = otherSaved(io, broker.base);
-  if (elsewhere && !opts.replace) return refuseReplace(io, elsewhere, broker.base);
+  const named = namedBroker(io, opts.broker);
+  if (named !== undefined) brokerAddress(named);
+  if (!canSave(io, NOT_REQUESTED)) return FAILED;
+  const base = new Broker(io, brokerUrl(io, opts.broker, readPending(io.home))).base;
+  const elsewhere = otherSaved(io, base);
+  if (elsewhere && !opts.replace) return refuseReplace(io, elsewhere, base);
 
   const token = (await read())?.trim() ?? "";
   if (!TOKEN_RE.test(token)) {
     complain(io, "That does not look like a SessionWeave token. Nothing was saved.");
     return FAILED;
   }
-  const pending = readPending(io.home);
-  const outcome = await save(io, broker.base, token, false);
-  if (outcome.code === 0 && pending?.state === "collected" && pending.token !== token) {
-    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
-  }
-  return outcome;
+  return withLock(io, () => save(io, base, token, false));
 }
 
 /** The account the current configuration works as on this broker, or null. Its token goes nowhere else. */

@@ -22,7 +22,7 @@ export class AddressError extends Error {}
 
 /** Worth asking again: nothing was decided. */
 export function isTransient(e: unknown): boolean {
-  return e instanceof NetworkError || (e instanceof BrokerError && (e.status === 429 || (e.status >= 500 && !e.code)));
+  return e instanceof NetworkError || (e instanceof BrokerError && (e.status === 429 || !e.code));
 }
 
 /**

@@ -20,9 +20,15 @@ function ensureDir(dir, root) {
 }
 function writeSecret(file, data) {
     const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-    writeFileSync(tmp, data, { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
+    try {
+        writeFileSync(tmp, data, { mode: 0o600 });
+        chmodSync(tmp, 0o600);
+        renameSync(tmp, file);
+    }
+    catch (e) {
+        rmSync(tmp, { force: true });
+        throw e;
+    }
 }
 function fileName(conversationId) {
     const safe = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(conversationId) && !conversationId.includes("..");

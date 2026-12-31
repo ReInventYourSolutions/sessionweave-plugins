@@ -23,6 +23,7 @@ export class FakeBroker {
   /** Every secret ever issued: no command may print one. */
   secrets: string[] = [];
   onCall: (call: Call) => void = () => {};
+  private delays = new Map<string, number[]>();
   private server = createServer((req, res) => void this.handle(req, res));
 
   async start(): Promise<this> {
@@ -51,6 +52,9 @@ export class FakeBroker {
 
   fail(route: string, status: number, code: string, message = code): void { this.override(route, status, { error: { code, message } }); }
 
+  /** The next answers of a route are held back this long, one value each. */
+  delay(route: string, ...ms: number[]): void { this.delays.set(route, ms); }
+
   approve(account = "ada"): void { const r = this.requests.at(-1)!; r.state = "approved"; r.account = account; }
   deny(): void { this.requests.at(-1)!.state = "denied"; }
   expire(): void { this.requests.at(-1)!.state = "expired"; }
@@ -66,7 +70,11 @@ export class FakeBroker {
     const call: Call = { method: req.method ?? "", path, token: auth?.startsWith("Bearer ") ? auth.slice(7) : null, body: raw ? JSON.parse(raw) : null };
     this.calls.push(call);
     this.onCall(call);
+    const held = this.delays.get(`${call.method} ${path}`)?.shift() ?? 0;
     const send = (status: number, body?: unknown, headers: Record<string, string> = {}): void => {
+      setTimeout(() => answer(status, body, headers), held);
+    };
+    const answer = (status: number, body?: unknown, headers: Record<string, string> = {}): void => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers });
       res.end(body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body));
     };
