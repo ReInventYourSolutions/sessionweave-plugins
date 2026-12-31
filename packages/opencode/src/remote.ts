@@ -161,7 +161,7 @@ export async function setupPlugin(ctx: Ctx, overrides: Partial<Deps> = {}): Prom
   // ---- activation ----
   async function activate(sessionID: string, o: { name?: string; permissions: boolean; saved: PersistedState | null; wake: boolean }): Promise<void> {
     let cfg: Config;
-    try { cfg = deps.loadConfig(); } catch (e) { show(sessionID, `[SessionWeave · ${(e as Error).message.replace(/^SessionWeave /, "").replace(/\.$/, "")}. No reply needed.]`, o.wake); return; }
+    try { cfg = deps.loadConfig(); } catch (e) { show(sessionID, `[SessionWeave · ${(e as Error).message.replace(/^SessionWeave (is )?/, "").replace(/\.$/, "")}. No reply needed.]`, o.wake); return; }
     const c = deps.createClient({
       brokerUrl: cfg.brokerUrl, accountToken: cfg.accountToken,
       persist: (st) => { try { saveState(RUNTIME, sessionID, { ...st, permissions: o.permissions }, deps.stateOpts); } catch { /* state is best effort */ } },

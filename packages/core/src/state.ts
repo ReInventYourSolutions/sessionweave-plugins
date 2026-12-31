@@ -86,7 +86,47 @@ export function saveConfig(cfg: ConfigFile, opts?: StateOptions): void {
   writeSecret(configPath(opts), JSON.stringify({ broker_url: cfg.broker_url, account_token: cfg.account_token }, null, 2));
 }
 
-/** SW_URL / SW_ACCOUNT_TOKEN win over the config file. Error messages never include secrets. */
+const DEFAULT_PORTS: Record<string, string> = { "http:": "80", "https:": "443" };
+// An address that can be repeated in a command: no credentials, query or shell characters.
+const PLAIN_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/[\]-]+$/i;
+
+/** Scheme, host, port and path of a broker URL, or null if it is not one. Same answers as the Python `same_broker`. */
+function origin(url: string): string | null {
+  // WHATWG repairs what the Python side refuses or reads differently: a missing "//", spaces, backslashes.
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1];
+  if (authority === undefined || /[\u0000-\u001f\u007f\\]/.test(url)) return null;
+  // The host as written: WHATWG would also decode "%xx" and rewrite "127.1" or full-width letters.
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "").toLowerCase();
+  if (/[\s%]/.test(host) || host.normalize("NFKC") !== host) return null;
+  // "%2e" is a dot segment to WHATWG only.
+  if (/%2e/i.test(url)) return null;
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  const port = u.port || DEFAULT_PORTS[u.protocol];
+  if (port === "0") return null;
+  const path = u.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
+  // A non-ASCII name is compared in its punycode form.
+  return JSON.stringify([u.protocol, /^[!-~]*$/.test(host) ? host : u.hostname, port, path]);
+}
+
+/**
+ * Whether two URLs name the same broker: same scheme, host (any case), effective port and path, ignoring trailing `/`
+ * and then one trailing `/mcp`. False when either is not an http(s) URL.
+ */
+export function sameBroker(a: string, b: string): boolean {
+  const first = origin(a);
+  return first !== null && first === origin(b);
+}
+
+/** Host and port only, for error messages: a URL may carry credentials. */
+function shownHost(url: string): string {
+  try { return new URL(url).host || "an invalid address"; } catch { return "an invalid address"; }
+}
+
+/**
+ * SW_URL / SW_ACCOUNT_TOKEN win over the config file. The saved token is used only for the broker saved with it: with
+ * SW_URL naming another one this throws. Error messages never include secrets.
+ */
 export function loadConfig(opts?: StateOptions & { env?: Record<string, string | undefined> }): Config {
   const env = opts?.env ?? process.env;
   let file: ConfigFile = {};
@@ -96,14 +136,29 @@ export function loadConfig(opts?: StateOptions & { env?: Record<string, string |
   } catch (e) {
     fileBroken = (e as NodeJS.ErrnoException).code !== "ENOENT";
   }
-  const brokerUrl = env.SW_URL || (typeof file.broker_url === "string" ? file.broker_url : "");
-  const accountToken = env.SW_ACCOUNT_TOKEN || (typeof file.account_token === "string" ? file.account_token : "");
+  const savedUrl = typeof file.broker_url === "string" ? file.broker_url.trim() : "";
+  // Printable ASCII without spaces: the HTTP library quotes anything else, token included, in its error.
+  const token = typeof file.account_token === "string" ? file.account_token.trim() : "";
+  const savedToken = /^[!-~]+$/.test(token) ? token : "";
+  let accountToken = env.SW_ACCOUNT_TOKEN || "";
+  if (!accountToken && savedUrl && savedToken) {
+    if (env.SW_URL && !sameBroker(env.SW_URL, savedUrl)) {
+      const command = PLAIN_URL_RE.test(env.SW_URL) ? env.SW_URL : "<broker URL>";
+      throw new ConfigError(
+        `SW_URL points to ${shownHost(env.SW_URL)}, but the saved token belongs to ${shownHost(savedUrl)}. ` +
+          `Unset SW_URL, or connect this machine to that broker: npx -y @sessionweave/setup login --broker ${command}.`,
+      );
+    }
+    accountToken = savedToken;
+  }
+  const brokerUrl = env.SW_URL || savedUrl;
   if (!brokerUrl || !accountToken) {
     throw new ConfigError(
-      "SessionWeave remote control is not set up on this machine. Open the Cockpit → Remote sessions → Connect an agent, " +
-        "paste the line it gives you in a terminal on this machine, then run the command again" +
+      'SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup ' +
+        "in a terminal, then run the command again" +
         (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + ".",
     );
   }
-  return { brokerUrl: brokerUrl.replace(/\/+$/, ""), accountToken };
+  // The clients add their own paths: an MCP address is the same broker.
+  return { brokerUrl: brokerUrl.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1"), accountToken };
 }

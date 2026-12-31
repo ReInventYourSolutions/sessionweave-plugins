@@ -11848,7 +11848,7 @@ var numericOriginMap = {
 };
 var $ZodCheckLessThan = /* @__PURE__ */ $constructor("$ZodCheckLessThan", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const origin = numericOriginMap[typeof def.value];
+  const origin2 = numericOriginMap[typeof def.value];
   inst._zod.onattach.push((inst2) => {
     const bag = inst2._zod.bag;
     const curr = (def.inclusive ? bag.maximum : bag.exclusiveMaximum) ?? Number.POSITIVE_INFINITY;
@@ -11864,7 +11864,7 @@ var $ZodCheckLessThan = /* @__PURE__ */ $constructor("$ZodCheckLessThan", (inst,
       return;
     }
     payload.issues.push({
-      origin,
+      origin: origin2,
       code: "too_big",
       maximum: def.value,
       input: payload.value,
@@ -11876,7 +11876,7 @@ var $ZodCheckLessThan = /* @__PURE__ */ $constructor("$ZodCheckLessThan", (inst,
 });
 var $ZodCheckGreaterThan = /* @__PURE__ */ $constructor("$ZodCheckGreaterThan", (inst, def) => {
   $ZodCheck.init(inst, def);
-  const origin = numericOriginMap[typeof def.value];
+  const origin2 = numericOriginMap[typeof def.value];
   inst._zod.onattach.push((inst2) => {
     const bag = inst2._zod.bag;
     const curr = (def.inclusive ? bag.minimum : bag.exclusiveMinimum) ?? Number.NEGATIVE_INFINITY;
@@ -11892,7 +11892,7 @@ var $ZodCheckGreaterThan = /* @__PURE__ */ $constructor("$ZodCheckGreaterThan", 
       return;
     }
     payload.issues.push({
-      origin,
+      origin: origin2,
       code: "too_small",
       minimum: def.value,
       input: payload.value,
@@ -11928,7 +11928,7 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
   $ZodCheck.init(inst, def);
   def.format = def.format || "float64";
   const isInt = def.format?.includes("int");
-  const origin = isInt ? "int" : "number";
+  const origin2 = isInt ? "int" : "number";
   const [minimum, maximum] = NUMBER_FORMAT_RANGES[def.format];
   inst._zod.onattach.push((inst2) => {
     const bag = inst2._zod.bag;
@@ -11943,7 +11943,7 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
     if (isInt) {
       if (!Number.isInteger(input)) {
         payload.issues.push({
-          expected: origin,
+          expected: origin2,
           format: def.format,
           code: "invalid_type",
           input,
@@ -11959,7 +11959,7 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
             maximum: Number.MAX_SAFE_INTEGER,
             note: "Integers must be within the safe integer range.",
             inst,
-            origin,
+            origin: origin2,
             continue: !def.abort
           });
         } else {
@@ -11969,7 +11969,7 @@ var $ZodCheckNumberFormat = /* @__PURE__ */ $constructor("$ZodCheckNumberFormat"
             minimum: Number.MIN_SAFE_INTEGER,
             note: "Integers must be within the safe integer range.",
             inst,
-            origin,
+            origin: origin2,
             continue: !def.abort
           });
         }
@@ -12015,9 +12015,9 @@ var $ZodCheckMaxLength = /* @__PURE__ */ $constructor("$ZodCheckMaxLength", (ins
     const length = input.length;
     if (length <= def.maximum)
       return;
-    const origin = getLengthableOrigin(input);
+    const origin2 = getLengthableOrigin(input);
     payload.issues.push({
-      origin,
+      origin: origin2,
       code: "too_big",
       maximum: def.maximum,
       inclusive: true,
@@ -12044,9 +12044,9 @@ var $ZodCheckMinLength = /* @__PURE__ */ $constructor("$ZodCheckMinLength", (ins
     const length = input.length;
     if (length >= def.minimum)
       return;
-    const origin = getLengthableOrigin(input);
+    const origin2 = getLengthableOrigin(input);
     payload.issues.push({
-      origin,
+      origin: origin2,
       code: "too_small",
       minimum: def.minimum,
       inclusive: true,
@@ -12074,10 +12074,10 @@ var $ZodCheckLengthEquals = /* @__PURE__ */ $constructor("$ZodCheckLengthEquals"
     const length = input.length;
     if (length === def.length)
       return;
-    const origin = getLengthableOrigin(input);
+    const origin2 = getLengthableOrigin(input);
     const tooBig = length > def.length;
     payload.issues.push({
-      origin,
+      origin: origin2,
       ...tooBig ? { code: "too_big", maximum: def.length } : { code: "too_small", minimum: def.length },
       inclusive: true,
       exact: true,
@@ -13528,8 +13528,8 @@ var error = () => {
     array: { unit: "items", verb: "to have" },
     set: { unit: "items", verb: "to have" }
   };
-  function getSizing(origin) {
-    return Sizable[origin] ?? null;
+  function getSizing(origin2) {
+    return Sizable[origin2] ?? null;
   }
   const Nouns = {
     regex: "input",
@@ -17140,6 +17140,36 @@ function clearState(runtime, conversationId, opts) {
 function configPath(opts) {
   return (0, import_node_path.join)(remoteDir(opts), "config.json");
 }
+var DEFAULT_PORTS = { "http:": "80", "https:": "443" };
+var PLAIN_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/[\]-]+$/i;
+function origin(url) {
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1];
+  if (authority === void 0 || /[\u0000-\u001f\u007f\\]/.test(url)) return null;
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "").toLowerCase();
+  if (/[\s%]/.test(host) || host.normalize("NFKC") !== host) return null;
+  if (/%2e/i.test(url)) return null;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const port = u.port || DEFAULT_PORTS[u.protocol];
+  if (port === "0") return null;
+  const path = u.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
+  return JSON.stringify([u.protocol, /^[!-~]*$/.test(host) ? host : u.hostname, port, path]);
+}
+function sameBroker(a, b) {
+  const first = origin(a);
+  return first !== null && first === origin(b);
+}
+function shownHost(url) {
+  try {
+    return new URL(url).host || "an invalid address";
+  } catch {
+    return "an invalid address";
+  }
+}
 function loadConfig(opts) {
   const env = opts?.env ?? process.env;
   let file = {};
@@ -17149,14 +17179,26 @@ function loadConfig(opts) {
   } catch (e) {
     fileBroken = e.code !== "ENOENT";
   }
-  const brokerUrl = env.SW_URL || (typeof file.broker_url === "string" ? file.broker_url : "");
-  const accountToken = env.SW_ACCOUNT_TOKEN || (typeof file.account_token === "string" ? file.account_token : "");
+  const savedUrl = typeof file.broker_url === "string" ? file.broker_url.trim() : "";
+  const token = typeof file.account_token === "string" ? file.account_token.trim() : "";
+  const savedToken = /^[!-~]+$/.test(token) ? token : "";
+  let accountToken = env.SW_ACCOUNT_TOKEN || "";
+  if (!accountToken && savedUrl && savedToken) {
+    if (env.SW_URL && !sameBroker(env.SW_URL, savedUrl)) {
+      const command = PLAIN_URL_RE.test(env.SW_URL) ? env.SW_URL : "<broker URL>";
+      throw new ConfigError(
+        `SW_URL points to ${shownHost(env.SW_URL)}, but the saved token belongs to ${shownHost(savedUrl)}. Unset SW_URL, or connect this machine to that broker: npx -y @sessionweave/setup login --broker ${command}.`
+      );
+    }
+    accountToken = savedToken;
+  }
+  const brokerUrl = env.SW_URL || savedUrl;
   if (!brokerUrl || !accountToken) {
     throw new ConfigError(
-      "SessionWeave remote control is not set up on this machine. Open the Cockpit \u2192 Remote sessions \u2192 Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again" + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + "."
+      'SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup in a terminal, then run the command again' + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + "."
     );
   }
-  return { brokerUrl: brokerUrl.replace(/\/+$/, ""), accountToken };
+  return { brokerUrl: brokerUrl.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1"), accountToken };
 }
 
 // ../core/src/approval-text.ts
@@ -23095,7 +23137,7 @@ function previewMatches(preview, input) {
 }
 function createChannel(deps) {
   const server = new Server(
-    { name: "sessionweave", version: "0.1.0" },
+    { name: "sessionweave", version: "0.2.0" },
     {
       capabilities: { experimental: { "claude/channel": {}, "claude/channel/permission": {} }, tools: {} },
       instructions: INSTRUCTIONS

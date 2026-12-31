@@ -154,7 +154,7 @@ export function previewMatches(preview: string, input: unknown): boolean {
 
 export function createChannel(deps: ChannelDeps) {
   const server = new Server(
-    { name: "sessionweave", version: "0.1.0" },
+    { name: "sessionweave", version: "0.2.0" },
     {
       capabilities: { experimental: { "claude/channel": {}, "claude/channel/permission": {} }, tools: {} },
       instructions: INSTRUCTIONS,

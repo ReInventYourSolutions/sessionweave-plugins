@@ -80,7 +80,7 @@ test("missing config is reported, nothing registered", async () => {
   await setupPlugin(oc.ctx, deps as any);
   await oc.commands.get("remote-session-control").execute({ sessionID: S1, prompt: { text: "" }, delivery: "queue" });
   assert.equal(clients.length, 0);
-  assert.ok(shown(oc).some((x) => x.includes("Cockpit → Remote sessions → Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again")));
+  assert.ok(shown(oc).some((x) => x.includes('[SessionWeave · not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup in a terminal, then run the command again. No reply needed.]')));
   assert.ok(shown(oc).every((x) => !x.includes("..")), "no doubled full stop");
 });
 

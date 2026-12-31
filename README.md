@@ -11,7 +11,7 @@ Plugins that connect a running agent conversation (Claude Code, opencode or pi) 
 3. **Start or resume the agent.** Claude Code needs a flag at every launch (see the table).
 4. **Run the command in the agent.** The answer shows the session's ID (`@rs-…`). Open *Cockpit → Remote sessions* and the session is there.
 
-If you run the command before step 2 it tells you exactly that; paste the line and run the command again, no restart needed.
+If you run the command before step 2 it says the machine is not set up; paste the line and run the command again, no restart needed.
 
 ## What has been seen working
 
@@ -34,7 +34,7 @@ Honest limits:
 - **Claude Code**: channels are a research preview. The development flag is needed at every launch and asks for a confirmation (interactive sessions only). On Team and Enterprise an organisation admin must set `channelsEnabled: true`; if Claude Code prints "blocked by org policy" at startup, Cockpit messages are silently dropped and only *following* works. The plugin cannot see that policy; it warns in the Cockpit transcript when a message shows no sign of having arrived.
 - **opencode**: needs opencode 2.x.
 - **pi**: has no approval prompts of its own, so while remote control is on with permissions every tool except `read`, `grep`, `find`, `ls` asks first, in the terminal and in the Cockpit.
-- A token with `remote_owner` (the Cockpit's) controls every remote session of the account. Any other account token controls only the sessions it registered, and can only list the others and message them as a peer. The plugin's token is such a token, but it is still a normal account token for the rest of your account: use it only on machines you trust, and note that `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the saved file. After a token is replaced, the plugin must register again (restart or resume) before it can act for its old sessions.
+- A token with `remote_owner` (the Cockpit's) controls every remote session of the account. Any other account token controls only the sessions it registered, and can only list the others and message them as a peer. The plugin's token is such a token, but it is still a normal account token for the rest of your account: use it only on machines you trust, and note that `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the saved file silently. The saved token is used only for the broker saved with it: if `SW_URL` names another one, the command stops and says so. `SW_ACCOUNT_TOKEN` always wins over the file. After a token is replaced, the plugin must register again (restart or resume) before it can act for its old sessions.
 - Never put the Cockpit's own token on the agent's machine.
 
 ## More

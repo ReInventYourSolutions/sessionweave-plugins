@@ -7,7 +7,7 @@
       "name": "sessionweave",
       "source": "./packages/claude-code",
       "description": "Follow and drive this Claude Code session from the SessionWeave Cockpit",
-      "version": "0.1.0"
+      "version": "0.2.0"
     }
   ]
 }
