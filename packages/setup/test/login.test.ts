@@ -312,7 +312,7 @@ test("replacing the same account's token: /v1/me with the new one, then the conf
   const h = new Harness();
   h.save(b.url, old.token);
   const waited = await collected(b, h, "ada", ["--replace"]);
-  assert.match(waited.out, /\nConfirming replaces this machine's current token and ends the remote sessions it registered\.\n$/);
+  assert.match(waited.out, /\nConfirming replaces this machine's current token: it ends the remote sessions it registered and every token made with it\.\n$/);
   const fresh = b.tokens[1]!;
   const events: string[] = [];
   b.onCall = (c) => {
@@ -378,6 +378,51 @@ test("replacing another broker's token needs --replace, and never sends it there
   assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as "ada".\n`);
   assert.equal(one.calls.length, 0);
   assert.ok(two.calls.every((c) => c.token !== old.token), "the saved token went to another broker");
+});
+
+const OLD_STAYS = "The old token stays: the new one was made with it, so revoking it would end the new one too.\n";
+
+for (const depth of [1, 2]) {
+  test(`a new token that the old one made (depth ${depth}): the old one is not revoked, and the new one keeps working`, async () => {
+    const b = await broker();
+    b.cascade = true;
+    const old = b.addToken("ada");
+    let parent = old;
+    for (let i = 1; i < depth; i++) parent = b.addToken("ada", { minted_by: parent.token_id });
+    const fresh = b.addToken("ada", { minted_by: parent.token_id });
+    const h = new Harness();
+    h.save(b.url, old.token);
+    const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: `${fresh.token}\n` });
+    assert.equal(r.code, 0);
+    assert.equal(r.out, `${OLD_STAYS}Connected to ${b.url} as "ada".\n`);
+    assert.deepEqual(b.deletes(), []);
+    assert.equal(fresh.revoked, false);
+    assert.equal(h.config().account_token, fresh.token);
+  });
+}
+
+test("a new token that the old one did not make ends the old one, also on a broker that cascades", async () => {
+  const b = await broker();
+  b.cascade = true;
+  const old = b.addToken("ada");
+  const other = b.addToken("ada");
+  const fresh = b.addToken("ada", { minted_by: other.token_id });
+  const h = new Harness();
+  h.save(b.url, old.token);
+  const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: `${fresh.token}\n` });
+  assert.equal(r.out, `Connected to ${b.url} as "ada".\n`);
+  assert.equal(old.revoked, true);
+  assert.equal(fresh.revoked, false);
+});
+
+test("a broker that does not say who made a token: the old one is revoked as before", async () => {
+  const b = await broker();
+  const old = b.addToken("ada");
+  const fresh = b.addToken("ada", { minted_by: old.token_id });
+  const h = new Harness();
+  h.save(b.url, old.token);
+  await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: `${fresh.token}\n` });
+  assert.equal(old.revoked, true);
 });
 
 test("a redirect is not followed, so the saved token does not move", async () => {

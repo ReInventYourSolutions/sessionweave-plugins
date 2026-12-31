@@ -17171,6 +17171,12 @@ function sameBroker(a, b) {
 function refuseQuery(url) {
   if (/[?#]/.test(url)) throw new ConfigError('The broker address must not contain "?" or "#".');
 }
+var baseAddress = (url) => url.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1");
+var PUBLIC_BROKER = "https://broker.sessionweave.com";
+function skillBroker(url) {
+  if (!url) return PUBLIC_BROKER;
+  return PLAIN_URL_RE.test(url) ? baseAddress(url) : "<broker URL>";
+}
 var NO_HOST = "an invalid address";
 function shownHost(url) {
   try {
@@ -17203,17 +17209,17 @@ function loadConfig(opts) {
       const what = host === savedHost && host !== NO_HOST ? `SW_URL and the saved token are both for ${host}, but with a different scheme or path.` : `SW_URL points to ${host}, but the saved token belongs to ${savedHost}.`;
       const command = PLAIN_URL_RE.test(envUrl) ? envUrl : "<broker URL>";
       throw new ConfigError(
-        `${what} Unset SW_URL, or connect this machine to that broker with "npx -y @sessionweave/setup login --broker ${command}" and try again.`
+        `${what} Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker ${command}" and try again.`
       );
     }
     accountToken = savedToken;
   }
   if (!brokerUrl || !accountToken) {
     throw new ConfigError(
-      'SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup in a terminal, then run the command again' + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "."
+      `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skillBroker(brokerUrl)}/skill.md and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again` + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "."
     );
   }
-  return { brokerUrl: brokerUrl.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1"), accountToken };
+  return { brokerUrl: baseAddress(brokerUrl), accountToken };
 }
 
 // ../core/src/approval-text.ts

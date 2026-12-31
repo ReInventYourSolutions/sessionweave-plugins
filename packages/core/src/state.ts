@@ -136,6 +136,17 @@ function refuseQuery(url: string): void {
   if (/[?#]/.test(url)) throw new ConfigError('The broker address must not contain "?" or "#".');
 }
 
+/** The clients add their own paths: an MCP address is the same broker. */
+const baseAddress = (url: string): string => url.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1");
+
+const PUBLIC_BROKER = "https://broker.sessionweave.com";
+
+/** The broker whose skill an agent is told to read: the configured or saved one, if it can be repeated. */
+function skillBroker(url: string): string {
+  if (!url) return PUBLIC_BROKER;
+  return PLAIN_URL_RE.test(url) ? baseAddress(url) : "<broker URL>";
+}
+
 const NO_HOST = "an invalid address";
 
 /** Host and port only, for error messages: a URL may carry credentials. */
@@ -175,18 +186,17 @@ export function loadConfig(opts?: StateOptions & { env?: Record<string, string |
       // Quoted, with no full stop after the command: copied as it is, it must still name the same broker.
       const command = PLAIN_URL_RE.test(envUrl) ? envUrl : "<broker URL>";
       throw new ConfigError(
-        `${what} Unset SW_URL, or connect this machine to that broker with "npx -y @sessionweave/setup login --broker ${command}" and try again.`,
+        `${what} Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker ${command}" and try again.`,
       );
     }
     accountToken = savedToken;
   }
   if (!brokerUrl || !accountToken) {
     throw new ConfigError(
-      'SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup ' +
-        "in a terminal, then run the command again" +
+      `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skillBroker(brokerUrl)}/skill.md ` +
+        'and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again' +
         (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + ".",
     );
   }
-  // The clients add their own paths: an MCP address is the same broker.
-  return { brokerUrl: brokerUrl.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1"), accountToken };
+  return { brokerUrl: baseAddress(brokerUrl), accountToken };
 }

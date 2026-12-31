@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { Input, type Io } from "../src/io.ts";
 import { start } from "../src/start.ts";
+import { OLD_TOKEN_WORKS, stillMissing } from "../src/texts.ts";
 import { broker, Harness } from "./harness.ts";
 
 test("Node below 22 gets one clear line and nothing else is loaded", async () => {
@@ -124,6 +125,101 @@ test("in a terminal, a token approved earlier that replaces another broker needs
   const yes = await h.run([], { isTTY: true, stdin: "y\ny\n" });
   assert.equal(yes.code, 0);
   assert.equal(h.config().broker_url, two.url);
+});
+
+const GUIDED_SETUP = "cd ~ && npx -y @sessionweave/setup";
+const link = (b: { url: string }) =>
+  `  https://cockpit.example.com/connect#code=BCDF-GHJK&broker=brk_0123456789abcdef&via=${encodeURIComponent(b.url)}`;
+
+test("--broker alone in a terminal is the guided way, in words for a person", async () => {
+  const b = await broker();
+  const h = new Harness();
+  h.save("https://old.example", `swa_${"o".repeat(30)}`);
+  h.extraSecrets = [`swa_${"o".repeat(30)}`];
+  h.onSleep = () => b.approve("ada");
+  h.fake("pi", "echo git:github.com/ReInventYourSolutions/sessionweave-plugins");
+  const r = await h.run(["--broker", b.url], { isTTY: true, stdin: "y\ny\n" });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(r.out, [
+    `This machine is connected to https://old.example. Connecting it to ${b.url} replaces that.`,
+    `Replace it? [y/N] Broker: ${b.url}. The page must show exactly this broker address; if not, deny.`,
+    "Open this link to connect this machine:",
+    link(b),
+    "It works on any device for 15 minutes. Waiting for your approval.",
+    `Approved for the account "ada" on the broker "${b.url}".`,
+    "This machine is connected to https://old.example. Confirming replaces that connection.",
+    `Is the account "ada" on "${b.url}" yours? [y/N] ${OLD_TOKEN_WORKS}`,
+    `Connected to ${b.url} as "ada".`,
+    "pi: plugin installed",
+    "To update it, run:",
+    "  pi update git:github.com/ReInventYourSolutions/sessionweave-plugins",
+    ...stillMissing("pi"),
+    "",
+  ].join("\n"));
+  assert.equal(h.config().broker_url, b.url);
+});
+
+test("--broker alone without a terminal stays wrong usage, and login --broker keeps the words for an agent", async () => {
+  const b = await broker();
+  const h = new Harness();
+  const bare = await h.run(["--broker", b.url]);
+  assert.equal(bare.code, 2);
+  assert.match(bare.err, /Usage:/);
+  assert.equal(b.calls.length, 0);
+  const agent = await h.run(["login", "--broker", b.url], { isTTY: true });
+  assert.match(agent.out, /Show the user both lines/);
+  assert.match(agent.out, /After approving, run: /);
+});
+
+test("--broker alone with another option is wrong usage; a bad address is refused", async () => {
+  const h = new Harness();
+  assert.equal((await h.run(["--broker", "http://127.0.0.1:1", "--yes"], { isTTY: true })).code, 2);
+  const bad = await h.run(["--broker", "nope"], { isTTY: true });
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /not a broker address/);
+});
+
+test("guided, with a code: no commands for what it does itself", async () => {
+  const b = await broker();
+  b.info.login_url = null;
+  const h = new Harness();
+  const r = await h.run(["--broker", b.url], { isTTY: true, stdin: "ada\n" });
+  assert.equal(r.code, 4);
+  assert.equal(r.out, [
+    "Send the code BCDF-GHJK to the broker's administrator.",
+    `If you already have a token, press Ctrl+C and run: ${GUIDED_SETUP} login --broker ${b.url} --token-stdin`,
+    "The request stays open for 24 hours. Waiting for the approval.",
+    "Not approved yet. Run the same command again to keep waiting.",
+    "",
+  ].join("\n"));
+  assert.equal(r.err, "Account name: ");
+});
+
+test("guided: a failed request says to run the same command again", async () => {
+  const b = await broker();
+  const h = new Harness();
+  h.onSleep = () => b.expire();
+  const expired = await h.run(["--broker", b.url], { isTTY: true });
+  assert.equal(expired.code, 1);
+  assert.match(expired.err, /\nFor a new link run the same command again\.\n$/);
+  assert.doesNotMatch(expired.out + expired.err, /@sessionweave\/setup/);
+
+  h.onSleep = () => {};
+  b.fail("POST /v1/device-logins", 409, "account_token_limit");
+  const full = await h.run(["--broker", b.url], { isTTY: true });
+  assert.match(full.err, /then run the same command again\.?\n$/);
+  assert.doesNotMatch(full.err, /@sessionweave\/setup/);
+});
+
+test("guided: a broker without device login asks for the token at the prompt", async () => {
+  const b = await broker();
+  b.info.device_login = false;
+  const t = b.addToken("lin");
+  const h = new Harness();
+  const r = await h.run(["--broker", b.url], { isTTY: true, stdin: `${t.token}\n` });
+  assert.equal(r.code, 0);
+  assert.doesNotMatch(r.out + r.err, /@sessionweave\/setup/);
+  assert.match(r.err, /^This broker cannot connect machines by itself\. Ask its administrator for a token\.\n/);
 });
 
 test("echo is off before the hidden prompt appears", async () => {

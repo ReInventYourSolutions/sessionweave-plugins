@@ -64,7 +64,22 @@ function warnPlainHttp(io: Io, base: string): void {
   complain(io, `Warning: ${u.host} is plain http: the token travels unencrypted.`);
 }
 
-export interface Me { account_id: string; name: string; token_id: string; remote_owner: boolean }
+export interface Me {
+  account_id: string; name: string; token_id: string; remote_owner: boolean;
+  /** The tokens this one hangs under, nearest first; empty on a broker that does not say. */
+  made_by: string[];
+}
+
+function madeBy(current: any, tokens: unknown): string[] {
+  const list: any[] = Array.isArray(tokens) ? tokens : [];
+  const chain: string[] = [];
+  let id = current?.minted_by;
+  while (typeof id === "string" && id && !chain.includes(id)) {
+    chain.push(id);
+    id = list.find((t) => t?.token_id === id)?.minted_by;
+  }
+  return chain;
+}
 
 export class Broker {
   readonly base: string;
@@ -88,6 +103,7 @@ export class Broker {
       name: clean(a.name, 64),
       token_id: typeof a.current_token?.token_id === "string" ? a.current_token.token_id : "",
       remote_owner: a.current_token?.remote_owner === true,
+      made_by: madeBy(a.current_token, a.tokens),
     };
   }
 

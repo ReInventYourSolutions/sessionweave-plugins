@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 
-export interface Token { token: string; token_id: string; account_id: string; name: string; remote_owner: boolean; revoked: boolean }
+export interface Token { token: string; token_id: string; account_id: string; name: string; remote_owner: boolean; revoked: boolean; minted_by: string | null }
 export interface Call { method: string; path: string; token: string | null; body: any }
 export interface DeviceRequest {
   device_code: string; user_code: string; account_name: string | null; label: string; body: any;
@@ -14,6 +14,8 @@ export class FakeBroker {
   url = "";
   info: { device_login?: boolean; login_url: string | null } = { device_login: true, login_url: "https://cockpit.example.com/connect" };
   autoApprove = false;
+  /** A broker that says which token made a token, and ends what a revoked one made. False: an older one. */
+  cascade = false;
   interval = 5;
   tokens: Token[] = [];
   requests: DeviceRequest[] = [];
@@ -34,10 +36,10 @@ export class FakeBroker {
 
   stop(): void { this.server.closeAllConnections(); this.server.close(); }
 
-  addToken(name = "ada", opts: { remote_owner?: boolean } = {}): Token {
+  addToken(name = "ada", opts: { remote_owner?: boolean; minted_by?: string } = {}): Token {
     const t: Token = {
       token: `swa_${randomBytes(32).toString("base64url")}`, token_id: `tok_${randomBytes(4).toString("hex")}`,
-      account_id: `acc_${name}`, name, remote_owner: opts.remote_owner ?? false, revoked: false,
+      account_id: `acc_${name}`, name, remote_owner: opts.remote_owner ?? false, revoked: false, minted_by: opts.minted_by ?? null,
     };
     this.tokens.push(t);
     this.secrets.push(t.token);
@@ -58,6 +60,11 @@ export class FakeBroker {
   approve(account = "ada"): void { const r = this.requests.at(-1)!; r.state = "approved"; r.account = account; }
   deny(): void { this.requests.at(-1)!.state = "denied"; }
   expire(): void { this.requests.at(-1)!.state = "expired"; }
+
+  private revokeTree(t: Token): void {
+    t.revoked = true;
+    if (this.cascade) for (const made of this.tokens.filter((x) => x.minted_by === t.token_id && !x.revoked)) this.revokeTree(made);
+  }
 
   count(route: string): number { return this.calls.filter((c) => `${c.method} ${c.path}` === route).length; }
   deletes(): string[] { return this.calls.filter((c) => c.method === "DELETE").map((c) => c.path); }
@@ -115,14 +122,18 @@ export class FakeBroker {
     const me = this.tokens.find((t) => t.token === call.token && !t.revoked);
     if (!me) return error(401, "permission_denied");
     if (route === "GET /v1/me") {
-      const current = { token_id: me.token_id, account_id: me.account_id, remote_owner: me.remote_owner };
-      return send(200, { account_id: me.account_id, name: me.name, status: "active", tokens: [current], current_token: current });
+      const view = (t: Token) => ({
+        token_id: t.token_id, account_id: t.account_id, remote_owner: t.remote_owner,
+        ...(this.cascade ? { minted_by: t.minted_by } : {}),
+      });
+      const tokens = this.tokens.filter((t) => t.account_id === me.account_id).map(view);
+      return send(200, { account_id: me.account_id, name: me.name, status: "active", tokens, current_token: view(me) });
     }
     const id = /^\/v1\/me\/tokens\/([^/]+)$/.exec(path)?.[1];
     if (call.method === "DELETE" && id) {
       const target = this.tokens.find((t) => t.token_id === id && t.account_id === me.account_id);
       if (!target) return error(404, "token_not_found");
-      target.revoked = true;
+      this.revokeTree(target);
       return send(204);
     }
     return error(404, "not_found");

@@ -6,14 +6,14 @@ import { Cancelled, complain, findProgram, Input, readAll, say, type Io } from "
 import { confirm, DEFAULT_WAIT_SECONDS, describe, login, reject, tokenLogin, wait, type Options, type Outcome } from "./login.ts";
 import { installCommands, isInstalled, isRuntime, plugin, RUNTIMES } from "./plugin.ts";
 import { status } from "./status.ts";
-import { stillMissing, tokenPrompt, USAGE, type Runtime } from "./texts.ts";
+import { runAgain, SETUP, stillMissing, tokenPrompt, updateLines, USAGE, type Runtime } from "./texts.ts";
 
 export async function main(argv: string[], io: Io): Promise<number> {
   try {
     return await dispatch(argv, io);
   } catch (e) {
     if (e instanceof Cancelled) complain(io, "Cancelled.");
-    else complain(io, describe(e));
+    else complain(io, describe(e, runAgain(io.guided, `${SETUP} login`)));
     return 1;
   }
 }
@@ -54,6 +54,9 @@ async function dispatch(argv: string[], io: Io): Promise<number> {
   const given = Object.keys(values);
   const only = (...allowed: string[]) => given.every((flag) => allowed.includes(flag));
 
+  // A person who only names the broker: the guided way.
+  if (command === undefined && io.isTTY && given.length === 1 && values.broker !== undefined) return guided(io, values.broker);
+
   if (command === "status" && rest.length === 0 && only()) return status(io);
   if (command === "plugin" && rest.length === 1 && isRuntime(rest[0]!) && only("yes")) return plugin(io, rest[0], values.yes === true);
   if (command !== "login" || rest.length > 0 || !only(...LOGIN_FLAGS)) return usage(io);
@@ -75,13 +78,14 @@ async function dispatch(argv: string[], io: Io): Promise<number> {
   return (await login(io, options)).code;
 }
 
-async function guided(io: Io): Promise<number> {
+async function guided(io: Io, broker?: string): Promise<number> {
+  io.guided = true;
   const input = new Input(io);
   const ask = async (question: string) => {
     io.stdout.write(`${question} [y/N] `);
     return /^y(es)?$/i.test((await input.line("")).trim());
   };
-  const connected = await guidedLogin(io, input, ask);
+  const connected = await guidedLogin(io, input, ask, { broker });
   if (connected !== 0) return connected;
   if (io.platform === "win32") {
     complain(io, "Run this in WSL.");
@@ -94,7 +98,7 @@ async function guided(io: Io): Promise<number> {
     if (!file) continue;
     found++;
     if (await isInstalled(io, runtime, file)) {
-      say(io, `${runtime}: plugin installed`, ...stillMissing(runtime));
+      say(io, `${runtime}: plugin installed`, ...updateLines(runtime), ...stillMissing(runtime));
       continue;
     }
     say(io, `To install the ${runtime} plugin, this will run:`, ...installCommands(runtime));
@@ -107,8 +111,9 @@ async function guided(io: Io): Promise<number> {
   return 0;
 }
 
-async function guidedLogin(io: Io, input: Input, ask: (question: string) => Promise<boolean>): Promise<number> {
-  const options: Options = {};
+async function guidedLogin(
+  io: Io, input: Input, ask: (question: string) => Promise<boolean>, options: Options,
+): Promise<number> {
   let outcome: Outcome = await login(io, options);
   for (;;) {
     // The broker the user is asked about is the one the next step uses.

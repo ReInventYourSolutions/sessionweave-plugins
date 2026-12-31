@@ -4,6 +4,8 @@
 
 First version: connect a machine to a broker by approving a link, save a token you already have, install the agent's plugin, and show what is set up.
 
+In a terminal, without a command (or with `--broker URL` alone), it goes through every step with questions. A new token never revokes the one it was made with. "Already installed." says how to update the plugin.
+
 Against a broker or a link that means harm:
 
 - A login link is accepted only in the exact form `<page>#code=XXXX-XXXX&broker=<id>`, with nothing in the page address that a shell would act on. A code is accepted only in its own alphabet.

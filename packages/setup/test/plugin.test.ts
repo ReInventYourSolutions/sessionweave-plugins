@@ -11,6 +11,11 @@ const COMMANDS = {
 };
 const LIST = { claude: ["claude", "plugin", "list", "--json"], opencode: ["opencode", "plugin", "list"], pi: ["pi", "list"] };
 type Name = keyof typeof COMMANDS;
+const UPDATE = {
+  claude: ["  claude plugin marketplace update sessionweave", "  claude plugin update sessionweave@sessionweave"],
+  opencode: ["  opencode plugin update"],
+  pi: [`  pi update git:github.com/${REPO}`],
+};
 
 /** A stand-in whose list command prints `listed` and `--version` prints `version`. */
 function fake(h: Harness, name: Name, listed = "[]", version = "2.6.1", rest = "echo installing \"$1\""): void {
@@ -51,7 +56,7 @@ for (const name of Object.keys(COMMANDS) as Name[]) {
     fake(h, name, listed);
     const r = await h.run(["plugin", name, "--yes"]);
     assert.equal(r.code, 0);
-    assert.equal(r.out, "Already installed.\n");
+    assert.equal(r.out, ["Already installed.", "To update it, run:", ...UPDATE[name], ...stillMissing(name), ""].join("\n"));
     assert.deepEqual(h.calls().filter((c) => c[1] !== "--version"), [LIST[name]]);
   });
 

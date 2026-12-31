@@ -6,10 +6,16 @@ Plugins that connect a running agent conversation (Claude Code, opencode or pi) 
 
 ## Quick start
 
-Ask your agent to "install SessionWeave", or run this in a terminal **on the machine where the agent runs** (Node 22 or later):
+Tell your agent, **on the machine where it runs**:
 
 ```
-npx -y @sessionweave/setup
+Install SessionWeave: read https://broker.sessionweave.com/skill.md and follow "Set up this machine"
+```
+
+With your own broker, give its address instead. Or run this in a terminal there (Node 22 or later):
+
+```
+cd ~ && npx -y @sessionweave/setup
 ```
 
 It connects the machine to a broker (you approve it in the browser, or with a token its administrator gives you), saves the token in `~/.sessionweave/remote/config.json` (readable by you only) and, after your yes, installs the plugin of your runtime. You do this once per machine. The single commands, for agents and scripts, are in [packages/setup](packages/setup/README.md).

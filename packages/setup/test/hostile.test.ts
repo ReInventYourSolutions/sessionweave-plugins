@@ -81,6 +81,33 @@ test("an exact link is accepted, with a port, a path and percent escapes", async
 
 // ---------- via ----------
 
+// The broker refuses at start a SW_LOGIN_URL that this command refuses: the same list is in its
+// tests (test_device_login_settings.py).
+const ACCEPTED_LOGIN_URLS = [
+  "https://cockpit.example.com/connect", "http://cockpit:8080/connect", "http://127.0.0.1:9",
+  "https://c.example.com:8443/a/b-c_d.e~f", "https://c.example.com/a%20b/+,=@x",
+  "https://c.example.com/" + "a".repeat(935),
+];
+const REFUSED_LOGIN_URLS = [
+  "http://[::1]:8080", "https://[2001:db8::1]/connect", "https://c.example.com/a&b",
+  "https://c.example.com/a;b", "https://c.example.com/a(b)", "https://c.example.com/$x",
+  "https://c.example.com/a'b", "https://c.example.com/a*b", "https://c.example.com/a!b",
+  "https://b\u00fccher.example/connect", "https://c.example.com/\u00e9",
+  "HTTPS://c.example.com/connect", "https://c.example.com!/connect",
+  "https://c.example.com/" + "a".repeat(936),
+];
+
+test("the login URLs that are accepted and refused are the broker's", async () => {
+  for (const [urls, code] of [[ACCEPTED_LOGIN_URLS, 0], [REFUSED_LOGIN_URLS, 1]] as const) {
+    for (const url of urls) {
+      const b = await broker();
+      b.info.login_url = url;
+      const r = await new Harness().run(["login", "--broker", b.url]);
+      assert.equal(r.code, code, url);
+    }
+  }
+});
+
 test("the link carries the address setup was given, and the text names it", async () => {
   const b = await broker();
   const h = new Harness();

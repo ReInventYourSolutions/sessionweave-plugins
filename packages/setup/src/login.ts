@@ -9,8 +9,8 @@ import {
   currentPending, deletePending, readPending, readSaved, samePending, writePending, type Collected, type Pending, type Waiting,
 } from "./pending.ts";
 import {
-  brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, droppedRequest, linkLines, NAME_RULE, OLD_TOKEN_WORKS,
-  revokedToken, SETUP,
+  brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, droppedRequest, linkLines, NAME_RULE, OLD_TOKEN_STAYS,
+  OLD_TOKEN_WORKS, revokedToken, runAgain, SETUP,
 } from "./texts.ts";
 
 export const DEFAULT_WAIT_SECONDS = 90;
@@ -88,8 +88,8 @@ function shownAddress(url: string): string {
 }
 
 function refuseReplace(io: Io, old: string, base: string): Outcome {
-  say(io, `This machine is connected to ${shownAddress(old)}. Connecting it to ${base} replaces that. ` +
-    'If that is what you want, run the same command again and add "--replace"');
+  say(io, `This machine is connected to ${shownAddress(old)}. Connecting it to ${base} replaces that.` +
+    (io.guided ? "" : ' If that is what you want, run the same command again and add "--replace"'));
   return { code: 3, need: "replace", broker: base };
 }
 
@@ -174,12 +174,14 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
 
   const info = await broker.info();
   if (info.capabilities?.device_login !== true) {
-    complain(io, "This broker cannot connect machines by itself. Ask its administrator for a token. Do not paste it in the chat: " +
-      "run this yourself in a terminal, where the prompt is hidden:", `  ${tokenCommand(io, broker.base)}`);
+    const none = "This broker cannot connect machines by itself. Ask its administrator for a token.";
+    if (io.guided) complain(io, none);
+    else complain(io, `${none} Do not paste it in the chat: run this yourself in a terminal, where the prompt is hidden:`,
+      `  ${tokenCommand(io, broker.base)}`);
     return { code: 1, need: "token", broker: broker.base };
   }
   if (!info.login_url && !opts.name) {
-    say(io, 'Which account name should this machine use? Run the same command again and add "--name NAME"');
+    if (!io.guided) say(io, 'Which account name should this machine use? Run the same command again and add "--name NAME"');
     return { code: 3, need: "name", broker: broker.base };
   }
 
@@ -231,8 +233,8 @@ function asWaiting(io: Io, base: string, a: any): Waiting {
 function showRequest(io: Io, p: Waiting): Outcome {
   const minutes = Math.max(1, Math.ceil((p.expires_at_ms - io.now()) / 60_000));
   say(io, ...(p.verification_url
-    ? linkLines(clean(p.verification_url, 4000), pageAddress(p.broker_url), minutes)
-    : codeLines(clean(p.user_code), tokenCommand(io, p.broker_url))));
+    ? linkLines(clean(p.verification_url, 4000), pageAddress(p.broker_url), minutes, io.guided)
+    : codeLines(clean(p.user_code), tokenCommand(io, p.broker_url), io.guided)));
   return { code: 0, need: "waiting", broker: p.broker_url };
 }
 
@@ -257,7 +259,7 @@ async function resume(io: Io, p: Waiting): Promise<Outcome | null> {
       return showRequest(io, p);
     }
     if (!(e instanceof BrokerError)) throw e;
-    complain(io, describe(e, loginCommand(p.broker_url)));
+    complain(io, describe(e, runAgain(io.guided, loginCommand(p.broker_url))));
     return null;
   }
   if (answer.status === "pending") return showRequest(io, p);
@@ -266,7 +268,7 @@ async function resume(io: Io, p: Waiting): Promise<Outcome | null> {
 }
 
 /** One line for anything that went wrong with the broker. */
-export function describe(e: unknown, again = `${SETUP} login`): string {
+export function describe(e: unknown, again = `run: ${SETUP} login`): string {
   if (e instanceof BrokerError) {
     if (e.status === 401 && !e.code) return "The answer (HTTP 401) did not come from the broker.";
     if (e.code) return brokerErrorText(e.code, e.status, again);
@@ -311,7 +313,7 @@ async function collect(io: Io, p: Waiting, a: any): Promise<Outcome> {
     complain(io, `The approved token could not be kept (${reason(e)}).${revoked ? " It was revoked." : ""}`);
     if (!revoked) complain(io, unrevoked(p.broker_url));
     try { drop(io, p); } catch { /* the same trouble: the request is used up anyway */ }
-    complain(io, `When that is solved, run: ${loginCommand(p.broker_url)}`);
+    complain(io, `When that is solved, ${runAgain(io.guided, loginCommand(p.broker_url))}`);
     return FAILED;
   }
   return askToConfirm(io, collected);
@@ -329,7 +331,7 @@ async function askToConfirm(io: Io, p: Collected): Promise<Outcome> {
   const account = clean(p.account_name, 64).replaceAll('"', "");
   const broker = clean(p.broker_url);
   const elsewhere = otherSaved(io, p.broker_url);
-  say(io, ...confirmLines(account, broker, replaces, elsewhere === null ? null : shownAddress(elsewhere)));
+  say(io, ...confirmLines(account, broker, replaces, elsewhere === null ? null : shownAddress(elsewhere), io.guided));
   return { code: 3, need: "confirm", account, broker, request: p };
 }
 
@@ -348,7 +350,7 @@ export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
     if (inUse) return alreadyInUse(io, inUse);
     if (pending?.state === "collected") return askToConfirm(io, pending);
     if (pending) return pending;
-    complain(io, `There is no login request to wait for. Run: ${loginCommand(brokerUrl(io, undefined, null))}`);
+    complain(io, `There is no login request to wait for. To start one, ${runAgain(io.guided, loginCommand(brokerUrl(io, undefined, null)))}`);
     return FAILED;
   });
   if ("code" in first) return first;
@@ -362,7 +364,7 @@ export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
     const left = deadline - io.now();
     if (left <= 0) {
       if (step.failure) complain(io, `The last attempt failed: ${step.failure}`);
-      say(io, "Not approved yet. Run this again to keep waiting.");
+      say(io, `Not approved yet. Run ${io.guided ? "the same command" : "this"} again to keep waiting.`);
       return { code: 4, need: "waiting" };
     }
     await io.sleep(Math.min(interval * 1000, left));
@@ -372,7 +374,7 @@ export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
 async function poll(io: Io, broker: Broker, deviceCode: string): Promise<{ done: Outcome } | { interval?: number; failure?: string }> {
   const { pending } = currentPending(io.home);
   if (pending?.state !== "waiting" || pending.device_code !== deviceCode) return { done: await endedElsewhere(io, pending) };
-  const again = loginCommand(pending.broker_url);
+  const again = runAgain(io.guided, loginCommand(pending.broker_url));
   let answer: any;
   try {
     answer = await ask(broker, deviceCode);
@@ -388,7 +390,7 @@ async function poll(io: Io, broker: Broker, deviceCode: string): Promise<{ done:
     done: await end(io, pending,
       "The request is no longer valid (expired, already used, or the broker restarted). " +
       "If you did approve it, an unused token may be listed in the Cockpit under My broker tokens.",
-      `For a new link run: ${again}`),
+      io.guided ? `For a new link ${again}.` : `For a new link ${again}`),
   };
 }
 
@@ -408,11 +410,15 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
       const now = readPending(io.home);
       if (now?.state === "collected" && now.token === token) deletePending(io.home);
       complain(io, "The approved token no longer works: the broker refused it. The previous configuration is unchanged.",
-        `Log in again with: ${loginCommand(base)}`);
+        io.guided ? "Run the same command again to log in." : `Log in again with: ${loginCommand(base)}`);
     } else {
       complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
       // A broker that no longer answers for itself may never do: there has to be a way on.
-      if (e instanceof BrokerError && e.status === 401) complain(io, `To give up on this token run: ${SETUP} login --reject`);
+      if (e instanceof BrokerError && e.status === 401) {
+        complain(io, io.guided
+          ? 'To give up on this token, run the same command again and answer "n".'
+          : `To give up on this token run: ${SETUP} login --reject`);
+      }
     }
     return FAILED;
   }
@@ -431,7 +437,10 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
   if (!unused) deletePending(io.home);
   const elsewhere = !collected && pending && !sameBroker(pending.broker_url, base) ? clean(pending.broker_url) : null;
   if (elsewhere && pending?.state === "waiting") say(io, droppedRequest(elsewhere));
-  if (old.token && old.token !== token && !(await retire(io, old, broker, token, me))) say(io, OLD_TOKEN_WORKS);
+  if (old.token && old.token !== token) {
+    const left = await retire(io, old, broker, token, me);
+    if (left !== "gone") say(io, left === "maker" ? OLD_TOKEN_STAYS : OLD_TOKEN_WORKS);
+  }
   if (unused) {
     const revoked = await revokeCollected(io, unused);
     if (revoked !== "revoked") complain(io, unrevoked(unused.broker_url));
@@ -459,21 +468,27 @@ async function refuseCockpitToken(io: Io, collected: boolean): Promise<Outcome> 
   return FAILED;
 }
 
-/** True when the old token no longer works. It is revoked only for the same broker and the same account. */
-async function retire(io: Io, old: { brokerUrl: string; token: string }, broker: Broker, token: string, me: Me): Promise<boolean> {
-  if (!sameBroker(old.brokerUrl, broker.base)) return false;
+/**
+ * What became of the old token. It is revoked only for the same broker and the same account, and never when the new one
+ * was made with it ("maker"): a broker ends what a revoked token made.
+ */
+async function retire(
+  io: Io, old: { brokerUrl: string; token: string }, broker: Broker, token: string, me: Me,
+): Promise<"gone" | "works" | "maker"> {
+  if (!sameBroker(old.brokerUrl, broker.base)) return "works";
   let previous: Me;
   try {
     previous = await new Broker(io, old.brokerUrl).me(old.token);
   } catch (e) {
-    return refused(e);
+    return refused(e) ? "gone" : "works";
   }
-  if (previous.account_id !== me.account_id || !previous.token_id) return false;
+  if (previous.account_id !== me.account_id || !previous.token_id) return "works";
+  if (me.made_by.includes(previous.token_id)) return "maker";
   try {
     await broker.revoke(token, previous.token_id);
-    return true;
+    return "gone";
   } catch {
-    return false;
+    return "works";
   }
 }
 

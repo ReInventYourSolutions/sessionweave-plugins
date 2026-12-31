@@ -13,6 +13,8 @@ export interface Io {
   stderr: { write(data: string | Uint8Array): unknown };
   /** stdin is a terminal: a person can be asked. */
   isTTY: boolean;
+  /** The guided way: the texts speak to that person. */
+  guided?: boolean;
   fetch: typeof fetch;
   spawn: typeof spawn;
   now(): number;

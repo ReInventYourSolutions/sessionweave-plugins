@@ -93,8 +93,21 @@ test("not configured: the message says exactly what to do; a config written late
   assert.equal(loadConfig({ home: h, env: {} }).accountToken, "swa_late");
 });
 
-const NOT_SET_UP = 'SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", ' +
-  "or run npx -y @sessionweave/setup in a terminal, then run the command again";
+const notSetUp = (broker: string) => `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${broker}/skill.md ` +
+  'and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again';
+const NOT_SET_UP = notSetUp("https://broker.sessionweave.com");
+
+test("not set up: the sentence names the configured or saved broker, and nothing a URL may carry", () => {
+  const say = (env: Record<string, string>, h = home()) => messageOf(h, env);
+  assert.equal(say({ SW_URL: "https://b.example/mcp/" }), notSetUp("https://b.example") + ".");
+  const h = home();
+  mkdirSync(join(h, ".sessionweave", "remote"), { recursive: true });
+  writeFileSync(join(h, ".sessionweave", "remote", "config.json"), JSON.stringify({ broker_url: "http://127.0.0.1:8765" }));
+  assert.equal(say({}, h), notSetUp("http://127.0.0.1:8765") + ".");
+  for (const url of ["https://u:envpw@b.example", "https://b.example/;envpw", "envpw"]) {
+    assert.equal(say({ SW_URL: url }), notSetUp("<broker URL>") + ".");
+  }
+});
 
 test("sameBroker: the table of the shared contract", () => {
   const rows: [string, string, boolean][] = [
@@ -168,7 +181,7 @@ const messageOf = (h: string, env: Record<string, string>) => {
 };
 
 const CONNECT = (url: string) =>
-  `Unset SW_URL, or connect this machine to that broker with "npx -y @sessionweave/setup login --broker ${url}" and try again.`;
+  `Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker ${url}" and try again.`;
 const BAD_ADDRESS = 'The broker address must not contain "?" or "#".';
 
 test("another broker: the message names both hosts, never the token or URL credentials", () => {
@@ -223,7 +236,7 @@ test("an unreadable file: the message says setup replaces it", () => {
 test("a saved token is used only with its own saved address; SW_ACCOUNT_TOKEN always wins", () => {
   for (const url of [undefined, "", "  ", 5]) {
     const h = saved(url, "swa_file");
-    assert.equal(messageOf(h, { SW_URL: "https://b.example" }), NOT_SET_UP + ".");
+    assert.equal(messageOf(h, { SW_URL: "https://b.example" }), notSetUp("https://b.example") + ".");
     assert.equal(messageOf(h, {}), NOT_SET_UP + ".");
     assert.equal(loadConfig({ home: h, env: { SW_URL: "https://c.example", SW_ACCOUNT_TOKEN: "swa_env" } }).accountToken, "swa_env");
   }
@@ -238,7 +251,7 @@ test("a saved token that is not printable ASCII without spaces is refused", () =
   for (const token of ["swa_a b", "swa_a\nb", "swa_a\u0000", "swa_é", "swa_\u007f"]) {
     const h = saved("https://b.example", token);
     const m = messageOf(h, {});
-    assert.equal(m, NOT_SET_UP + ".");
+    assert.equal(m, notSetUp("https://b.example") + ".");
   }
 });
 

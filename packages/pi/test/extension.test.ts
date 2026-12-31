@@ -52,7 +52,7 @@ test("missing config is reported, nothing registered", async () => {
   createExtension(s.pi as any, s.deps as any);
   await s.pi.commands.get("remote-session-control").handler("", s.ctx);
   assert.equal(s.clients.length, 0);
-  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("Ask your agent to \"install SessionWeave\", or run npx -y @sessionweave/setup in a terminal, then run the command again")));
+  assert.ok(s.ctx.notes.some((n: any) => n.t === "error" && n.m.includes("Tell your agent: Install SessionWeave: read https://broker.sessionweave.com/skill.md and follow \"Set up this machine\". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again")));
 });
 
 test("register failure is shown, never thrown", async () => {

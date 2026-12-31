@@ -1,6 +1,6 @@
 // Installing the plugin of a coding agent, with the agent's own command line.
 import { complain, findProgram, run, say, type Io } from "./io.ts";
-import { stillMissing, type Runtime } from "./texts.ts";
+import { stillMissing, updateLines, type Runtime } from "./texts.ts";
 
 const REPOSITORY = "ReInventYourSolutions/sessionweave-plugins";
 const INSTALL_TIMEOUT_MS = 300_000;
@@ -51,7 +51,7 @@ export async function plugin(io: Io, runtime: Runtime, yes: boolean): Promise<nu
     }
   }
   if (await isInstalled(io, runtime, file)) {
-    say(io, "Already installed.");
+    say(io, "Already installed.", ...updateLines(runtime), ...stillMissing(runtime));
     return 0;
   }
   for (const args of RUNTIMES[runtime].commands) {
