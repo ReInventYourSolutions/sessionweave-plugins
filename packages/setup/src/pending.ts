@@ -34,15 +34,13 @@ export function deletePending(home: string): void {
   rmSync(pendingPath(home), { force: true });
 }
 
-/** The config file as it is: the parsed values, and the bytes to put back if a new token does not work. */
-export function readSaved(home: string): { brokerUrl: string; token: string; raw: Buffer | null } {
-  let raw: Buffer | null = null;
+/** What the config file holds now, whatever SW_URL and SW_ACCOUNT_TOKEN say. */
+export function readSaved(home: string): { brokerUrl: string; token: string } {
   let file: { broker_url?: unknown; account_token?: unknown } = {};
   try {
-    raw = readFileSync(configPath({ home }));
-    file = JSON.parse(raw.toString("utf8")) ?? {};
+    file = JSON.parse(readFileSync(configPath({ home }), "utf8")) ?? {};
   } catch { /* missing or damaged */ }
   const brokerUrl = typeof file.broker_url === "string" ? file.broker_url.trim() : "";
   const token = typeof file.account_token === "string" ? file.account_token.trim() : "";
-  return { brokerUrl, token: /^[!-~]+$/.test(token) ? token : "", raw };
+  return { brokerUrl, token: /^[!-~]+$/.test(token) ? token : "" };
 }

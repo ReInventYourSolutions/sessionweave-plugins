@@ -8,7 +8,7 @@ export const USAGE = `Usage: ${SETUP} <command>
 
   login [--broker URL] [--name NAME] [--replace]   ask the broker to connect this machine
   login --wait [--timeout SECONDS]                 wait for the approval (default 90, 5 to 600)
-  login --confirm                                  save the approved token
+  login --confirm [--replace]                      save the approved token
   login --reject                                   revoke the approved token
   login --token-stdin [--broker URL] [--replace]   save a token you already have, read from stdin
   plugin <claude|opencode|pi> [--yes]              install the agent's plugin
@@ -53,9 +53,11 @@ export const codeLines = (code: string): string[] => [
   `The request stays open for 24 hours. Then run: ${SETUP} login --wait`,
 ];
 
-export const confirmLines = (account: string, replaces: boolean): string[] => [
-  `Approved for the account ${account}. If that is yours, run: ${SETUP} login --confirm`,
+/** `elsewhere`: the saved broker when it is another one, which confirming replaces. */
+export const confirmLines = (account: string, broker: string, replaces: boolean, elsewhere: string | null): string[] => [
+  `Approved for the account ${account} on the broker "${broker}". If that is yours, run: ${SETUP} login --confirm${elsewhere === null ? "" : " --replace"}`,
   `If it is not, run: ${SETUP} login --reject`,
+  ...(elsewhere === null ? [] : [`This machine is connected to ${elsewhere}. Confirming replaces that connection.`]),
   ...(replaces ? ["Confirming replaces this machine's current token and ends the remote sessions it registered."] : []),
 ];
 

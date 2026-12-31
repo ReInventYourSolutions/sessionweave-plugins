@@ -245,7 +245,7 @@ test("a saved token that is not printable ASCII without spaces is refused", () =
 test("writePrivateFile writes 0600 in a 0700 directory, replaces atomically and leaves no temporary file", () => {
   const home = mkdtempSync(join(tmpdir(), "sw-private-"));
   writePrivateFile("pending-login.json", "one", { home });
-  writePrivateFile("pending-login.json", new TextEncoder().encode("two\n"), { home });
+  writePrivateFile("pending-login.json", "two\n", { home });
   const dir = join(home, ".sessionweave", "remote");
   assert.equal(readFileSync(join(dir, "pending-login.json"), "utf8"), "two\n");
   assert.equal(statSync(join(dir, "pending-login.json")).mode & 0o777, 0o600);

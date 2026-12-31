@@ -11,6 +11,12 @@ import type { Io } from "../src/io.ts";
 import { FakeBroker } from "./fake-broker.ts";
 
 const brokers: FakeBroker[] = [];
+const REAL_FETCH = globalThis.fetch;
+/** The real network is only ever used towards 127.0.0.1. */
+const loopbackOnly: typeof fetch = (input, init) => {
+  if (new URL(String(input)).hostname !== "127.0.0.1") return Promise.reject(new TypeError("the tests do not leave this machine"));
+  return REAL_FETCH(input, init);
+};
 after(() => { for (const b of brokers) b.stop(); });
 
 export async function broker(): Promise<FakeBroker> {
@@ -65,7 +71,7 @@ export class Harness {
       stdout: { write: (s: string | Uint8Array) => { out += String(s); return true; } },
       stderr: { write: (s: string | Uint8Array) => { err += String(s); return true; } },
       isTTY: opts.isTTY ?? false,
-      fetch,
+      fetch: globalThis.fetch === REAL_FETCH ? loopbackOnly : globalThis.fetch,
       spawn: ((command: string, args: string[], options: SpawnOptions) => {
         this.spawned.push({ command, args, options });
         return spawn(command, args, options);

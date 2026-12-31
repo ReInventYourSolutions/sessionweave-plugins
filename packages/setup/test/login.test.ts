@@ -33,7 +33,7 @@ test("the whole link path: login, approval, wait, confirm", async () => {
   const waited = await h.run(["login", "--wait"]);
   assert.equal(waited.code, 3);
   assert.equal(waited.out, [
-    `Approved for the account ada. If that is yours, run: ${NPX} login --confirm`,
+    `Approved for the account ada on the broker "${b.url}". If that is yours, run: ${NPX} login --confirm`,
     `If it is not, run: ${NPX} login --reject`,
     "",
   ].join("\n"));
@@ -98,7 +98,7 @@ test("login while waiting collects an approved request; a finished one is replac
   b.approve("ada");
   const approved = await h.run(["login", "--broker", b.url]);
   assert.equal(approved.code, 3);
-  assert.match(approved.out, /^Approved for the account ada\./);
+  assert.match(approved.out, /^Approved for the account ada on the broker /);
   assert.equal(h.pending().state, "collected");
 });
 
@@ -140,7 +140,7 @@ test("approved at once goes straight to the confirmation", async () => {
   const h = new Harness();
   const r = await h.run(["login", "--broker", b.url, "--name", "lin"]);
   assert.equal(r.code, 3);
-  assert.match(r.out, /^Approved for the account lin\. If that is yours, run: /);
+  assert.match(r.out, /^Approved for the account lin on the broker "[^"]+"\. If that is yours, run: /);
   assert.equal(h.pending().state, "collected");
 });
 
@@ -242,6 +242,7 @@ test("an unconfirmed token is asked about again, without any request", async () 
   const first = await collected(b, h);
   const calls = b.calls.length;
   h.clock += 15 * 60_000;
+  h.env.SW_URL = b.url;
   for (const argv of [["login"], ["login", "--broker", b.url], ["login", "--wait"]]) {
     const r = await h.run(argv);
     assert.equal(r.code, 3);
@@ -272,7 +273,7 @@ test("an old unconfirmed token that cannot be revoked is reported", async () => 
   b.fail(`DELETE /v1/me/tokens/${b.tokens[0]!.token_id}`, 500, "boom");
   const r = await h.run(["login", "--broker", b.url]);
   assert.equal(r.code, 0);
-  assert.match(r.err, /could not be revoked\. Revoke it in the Cockpit under My broker tokens\./);
+  assert.match(r.err, /could not be revoked: it still works\. Revoke it in that broker's Cockpit under My broker tokens\./);
 });
 
 test("reject revokes the token with itself and saves nothing", async () => {
@@ -300,7 +301,7 @@ test("reject keeps the request when the revoke fails, so it can be run again", a
   assert.equal((await h.run(["login", "--reject"])).code, 0);
 });
 
-test("replacing the same account's token: config, /v1/me with the new one, then the old one is revoked", async () => {
+test("replacing the same account's token: /v1/me with the new one, then the config, then the old one is revoked", async () => {
   const b = await broker();
   const old = b.addToken("ada");
   const h = new Harness();
@@ -316,7 +317,7 @@ test("replacing the same account's token: config, /v1/me with the new one, then 
   const r = await h.run(["login", "--confirm"]);
   assert.equal(r.code, 0);
   assert.equal(r.out, `Connected to ${b.url} as ada.\n`);
-  assert.equal(events[0], "GET /v1/me new config=new");
+  assert.equal(events[0], "GET /v1/me new config=old");
   assert.equal(events.at(-1), `DELETE /v1/me/tokens/${old.token_id} new config=new`);
   assert.equal(old.revoked, true);
   assert.equal(fresh.revoked, false);
@@ -353,8 +354,20 @@ test("replacing another broker's token needs --replace, and never sends it there
   assert.equal((await h.run(["login"])).code, 3);
   delete h.env.SW_URL;
 
-  await collected(two, h, "ada", ["--replace"]);
-  const r = await h.run(["login", "--confirm"]);
+  const waited = await collected(two, h, "ada", ["--replace"]);
+  assert.equal(waited.out, [
+    `Approved for the account ada on the broker "${two.url}". If that is yours, run: npx -y @sessionweave/setup login --confirm --replace`,
+    "If it is not, run: npx -y @sessionweave/setup login --reject",
+    `This machine is connected to ${one.url}. Confirming replaces that connection.`,
+    "",
+  ].join("\n"));
+  const before = readFileSync(h.configFile(), "utf8");
+  const unsure = await h.run(["login", "--confirm"]);
+  assert.equal(unsure.code, 3);
+  assert.match(unsure.out, /add "--replace"\n$/);
+  assert.equal(readFileSync(h.configFile(), "utf8"), before);
+  assert.equal(h.pending().state, "collected");
+  const r = await h.run(["login", "--confirm", "--replace"]);
   assert.equal(r.code, 0);
   assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as ada.\n`);
   assert.equal(one.calls.length, 0);
@@ -642,4 +655,99 @@ test("an error when the request is made is said as its meaning, in one line", as
   b.override("GET /v1/info", 502, "<html>");
   const proxy = await h.run(["login", "--broker", b.url]);
   assert.equal(proxy.err, "The broker answered with an error: HTTP 502\n");
+});
+
+test("a token collected from another broker is not offered: it is revoked there, then the new request starts", async () => {
+  for (const age of [0, 16 * 60_000]) {
+    const one = await broker();
+    const two = await broker();
+    const h = new Harness();
+    await collected(one, h);
+    const unused = one.tokens[0]!;
+    h.clock += age;
+    const r = await h.run(["login", "--broker", two.url]);
+    assert.equal(r.code, 0);
+    assert.match(r.out, /^Open this link/);
+    assert.equal(r.err, "");
+    assert.deepEqual(one.deletes(), [`/v1/me/tokens/${unused.token_id}`]);
+    assert.equal(unused.revoked, true);
+    assert.equal(h.pending().broker_url, two.url);
+    assert.equal(h.pending().state, "waiting");
+    assert.ok(two.calls.every((c) => c.token === null), "the token went to the other broker");
+  }
+});
+
+test("when that revoke fails it says the token still works and where to revoke it", async () => {
+  const one = await broker();
+  const two = await broker();
+  const h = new Harness();
+  await collected(one, h);
+  one.fail(`DELETE /v1/me/tokens/${one.tokens[0]!.token_id}`, 500, "boom");
+  const r = await h.run(["login", "--broker", two.url]);
+  assert.equal(r.code, 0);
+  assert.equal(r.err, `The unconfirmed token for "${one.url}" could not be revoked: it still works. Revoke it in that broker's Cockpit under My broker tokens.\n`);
+  assert.equal(h.pending().broker_url, two.url);
+});
+
+/** The collected token turns out to be a Cockpit token. */
+async function cockpitCollected(b: Awaited<ReturnType<typeof broker>>, h: Harness, bytes?: string) {
+  if (bytes !== undefined) h.writeConfig(bytes);
+  await collected(b, h, "ada", bytes === undefined ? [] : ["--replace"]);
+  const t = b.tokens.at(-1)!;
+  t.remote_owner = true;
+  return t;
+}
+
+test("--confirm refuses a remote_owner token, revokes it and leaves the configuration byte for byte", async () => {
+  const b = await broker();
+  const old = b.addToken("ada");
+  const h = new Harness();
+  const bytes = `{ "account_token":"${old.token}",\n\t"broker_url" : "${b.url}/" }\n\n`;
+  const t = await cockpitCollected(b, h, bytes);
+  const r = await h.run(["login", "--confirm"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.err, "This is a Cockpit token (remote_owner). It must not be stored on an agent's machine. Create an ordinary token instead.\n" +
+    "The token was revoked.\n");
+  assert.equal(readFileSync(h.configFile(), "utf8"), bytes);
+  assert.equal(t.revoked, true);
+  assert.equal(old.revoked, false);
+  assert.deepEqual(b.deletes(), [`/v1/me/tokens/${t.token_id}`]);
+  assert.deepEqual(h.files(), ["config.json"]);
+});
+
+test("--confirm says when a refused remote_owner token could not be revoked", async () => {
+  const b = await broker();
+  const h = new Harness();
+  const t = await cockpitCollected(b, h);
+  b.fail(`DELETE /v1/me/tokens/${t.token_id}`, 500, "boom");
+  const r = await h.run(["login", "--confirm"]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /it still works\. Revoke it in that broker's Cockpit under My broker tokens\.\n$/);
+  assert.deepEqual(h.files(), []);
+});
+
+test("in a terminal, a remote_owner token is not saved either", async () => {
+  const b = await broker();
+  const h = new Harness();
+  h.env.SW_URL = b.url;
+  h.onSleep = () => b.approve("ada");
+  b.onCall = (c) => { if (c.path === "/v1/me") b.tokens.at(-1)!.remote_owner = true; };
+  const r = await h.run([], { isTTY: true, stdin: "y\n" });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /Cockpit token/);
+  assert.equal(b.tokens[0]!.revoked, true);
+  assert.deepEqual(h.files(), []);
+});
+
+test("a remote_owner token the user supplied is not revoked; a collected one left behind is", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await collected(b, h);
+  const unused = b.tokens[0]!;
+  const cockpit = b.addToken("ada", { remote_owner: true });
+  const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: cockpit.token });
+  assert.equal(r.code, 1);
+  assert.equal(cockpit.revoked, false);
+  assert.equal(unused.revoked, true);
+  assert.deepEqual(h.files(), []);
 });

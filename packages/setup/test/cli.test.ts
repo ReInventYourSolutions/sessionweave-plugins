@@ -53,7 +53,7 @@ test("in a terminal, no arguments goes through every step and installs only afte
   const declined = await h.run([], { isTTY: true, stdin: "y\n\n" });
   assert.equal(declined.code, 0);
   assert.match(declined.out, /Open this link/);
-  assert.match(declined.out, /Is the account ada yours\? \[y\/N\]/);
+  assert.match(declined.out, /Is the account ada on "[^"]+" yours\? \[y\/N\]/);
   assert.match(declined.out, /Connected to /);
   assert.match(declined.out, /Run these now\? \[y\/N\]/);
   assert.deepEqual(h.calls(), [["pi", "list"]]);
@@ -105,4 +105,21 @@ test("in a terminal, another broker is replaced only after a yes", async () => {
   const r = await h.run([], { isTTY: true, stdin: "\n" });
   assert.equal(r.code, 3);
   assert.equal(two.calls.length, 0);
+});
+
+test("in a terminal, a token approved earlier that replaces another broker needs a second yes", async () => {
+  const one = await broker();
+  const two = await broker();
+  const h = new Harness();
+  h.save(one.url, one.addToken("ada").token);
+  h.env.SW_URL = two.url;
+  await h.run(["login", "--replace"]);
+  two.approve("ada");
+  await h.run(["login", "--wait"]);
+  const no = await h.run([], { isTTY: true, stdin: "y\n\n" });
+  assert.equal(no.code, 3);
+  assert.equal(h.config().broker_url, one.url);
+  const yes = await h.run([], { isTTY: true, stdin: "y\ny\n" });
+  assert.equal(yes.code, 0);
+  assert.equal(h.config().broker_url, two.url);
 });

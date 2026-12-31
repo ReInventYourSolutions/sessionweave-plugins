@@ -28,7 +28,7 @@ function ensureDir(dir: string, root: string): void {
   }
 }
 
-function writeSecret(file: string, data: string | Uint8Array): void {
+function writeSecret(file: string, data: string): void {
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(tmp, data, { mode: 0o600 });
   chmodSync(tmp, 0o600);
@@ -87,7 +87,7 @@ export function saveConfig(cfg: ConfigFile, opts?: StateOptions): void {
 }
 
 /** `~/.sessionweave/remote/<name>`: mode 0600, written whole or not at all. */
-export function writePrivateFile(name: string, data: string | Uint8Array, opts?: StateOptions): void {
+export function writePrivateFile(name: string, data: string, opts?: StateOptions): void {
   if (!/^[A-Za-z0-9._-]+$/.test(name) || /^\.\.?$/.test(name)) throw new Error(`invalid file name: ${JSON.stringify(name)}`);
   const root = remoteDir(opts);
   ensureDir(root, root);

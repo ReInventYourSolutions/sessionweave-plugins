@@ -12,7 +12,7 @@ const UNCONFIRMED_MS = 15 * 60_000;
 const TOKEN_RE = /^swa_[A-Za-z0-9_-]{16,256}$/;
 
 /** The exit code, and what is needed to go on: the terminal asks for it. */
-export interface Outcome { code: number; need?: "name" | "replace" | "token" | "waiting" | "confirm"; account?: string }
+export interface Outcome { code: number; need?: "name" | "replace" | "token" | "waiting" | "confirm"; account?: string; broker?: string }
 export interface Options { broker?: string; name?: string; replace?: boolean }
 
 const DONE: Outcome = { code: 0 };
@@ -43,10 +43,13 @@ function otherSaved(io: Io, base: string): string | null {
   return brokerUrl && !sameBroker(brokerUrl, base) ? brokerUrl : null;
 }
 
+/** A saved address as it can be printed: one that is not valid may hold a secret. */
+function shownAddress(url: string): string {
+  try { return brokerAddress(url); } catch { return "another broker"; }
+}
+
 function refuseReplace(io: Io, old: string, base: string): Outcome {
-  let shown: string;
-  try { shown = brokerAddress(old); } catch { shown = "another broker"; }
-  say(io, `This machine is connected to ${shown}. Connecting it to ${base} replaces that. ` +
+  say(io, `This machine is connected to ${shownAddress(old)}. Connecting it to ${base} replaces that. ` +
     'If that is what you want, run the same command again and add "--replace"');
   return { code: 3, need: "replace" };
 }
@@ -61,7 +64,8 @@ async function revokeCollected(io: Io, p: Collected): Promise<boolean> {
   }
 }
 
-const UNREVOKED = "The unconfirmed token could not be revoked. Revoke it in the Cockpit under My broker tokens.";
+const unrevoked = (url: string): string =>
+  `The unconfirmed token for "${clean(url)}" could not be revoked: it still works. Revoke it in that broker's Cockpit under My broker tokens.`;
 
 export async function login(io: Io, opts: Options): Promise<Outcome> {
   const broker = chosenBroker(io, opts.broker);
@@ -69,8 +73,11 @@ export async function login(io: Io, opts: Options): Promise<Outcome> {
 
   const pending = readPending(io.home);
   if (pending?.state === "collected") {
-    if (io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) return askToConfirm(io, pending);
-    if (!(await revokeCollected(io, pending))) complain(io, UNREVOKED);
+    // A token is offered only to who asks for its broker, and only while it is fresh.
+    if (sameBroker(pending.broker_url, broker.base) && io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) {
+      return askToConfirm(io, pending);
+    }
+    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
     deletePending(io.home);
   } else if (pending) {
     if (sameBroker(pending.broker_url, broker.base)) {
@@ -187,8 +194,11 @@ async function askToConfirm(io: Io, p: Collected): Promise<Outcome> {
       replaces = (await new Broker(io, saved.brokerUrl).me(saved.token)).account_id === p.account_id;
     } catch { /* the saved token cannot be checked: nothing to add */ }
   }
-  say(io, ...confirmLines(clean(p.account_name, 64), replaces));
-  return { code: 3, need: "confirm", account: clean(p.account_name, 64) };
+  const account = clean(p.account_name, 64);
+  const broker = clean(p.broker_url);
+  const elsewhere = otherSaved(io, p.broker_url);
+  say(io, ...confirmLines(account, broker, replaces, elsewhere === null ? null : shownAddress(elsewhere)));
+  return { code: 3, need: "confirm", account, broker };
 }
 
 export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
@@ -234,25 +244,40 @@ export async function wait(io: Io, timeoutSeconds: number): Promise<Outcome> {
   }
 }
 
-/** Write the config, try the new token, then deal with the old one. The old config comes back if the new one fails. */
-async function save(io: Io, base: string, token: string): Promise<Outcome> {
-  const old = readSaved(io.home);
-  saveConfig({ broker_url: base, account_token: token }, { home: io.home });
+/**
+ * Every token is saved here: it is tried before anything is written, so the existing configuration stays as it is when
+ * the new token does not work or is the Cockpit's. `collected`: this setup got the token, the user did not give it.
+ */
+async function save(io: Io, base: string, token: string, collected: boolean): Promise<Outcome> {
   const broker = new Broker(io, base);
   let me: Me;
   try {
     me = await broker.me(token);
   } catch (e) {
-    if (old.raw) writePrivateFile("config.json", old.raw, { home: io.home });
-    else rmSync(configPath({ home: io.home }), { force: true });
-    complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
+    if (collected) complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
+    else complain(io, e instanceof BrokerError && e.status === 401 ? "The broker refused this token. Nothing was saved." : describe(e));
     return FAILED;
   }
+  if (me.remote_owner) return refuseCockpitToken(io, token, collected);
+  const old = readSaved(io.home);
+  saveConfig({ broker_url: base, account_token: token }, { home: io.home });
   if (old.token && old.token !== token && !(await retire(io, old, broker, token, me))) say(io, OLD_TOKEN_WORKS);
   deletePending(io.home);
   say(io, `Connected to ${base} as ${me.name}.`);
   if (io.env.SW_URL || io.env.SW_ACCOUNT_TOKEN) say(io, "Note: SW_URL / SW_ACCOUNT_TOKEN in the environment override the saved file.");
   return DONE;
+}
+
+/** A `remote_owner` token answers permission prompts: an agent must not hold one. One this setup collected is revoked. */
+async function refuseCockpitToken(io: Io, token: string, collected: boolean): Promise<Outcome> {
+  complain(io, "This is a Cockpit token (remote_owner). It must not be stored on an agent's machine. Create an ordinary token instead.");
+  const pending = readPending(io.home);
+  if (pending?.state === "collected" && (collected || pending.token !== token)) {
+    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
+    else if (collected) complain(io, "The token was revoked.");
+  }
+  deletePending(io.home);
+  return FAILED;
 }
 
 /** True when the old token no longer works. It is revoked only for the same broker and the same account. */
@@ -273,9 +298,13 @@ async function retire(io: Io, old: { brokerUrl: string; token: string }, broker:
   }
 }
 
-export async function confirm(io: Io): Promise<Outcome> {
+export async function confirm(io: Io, replace = false): Promise<Outcome> {
   const pending = readPending(io.home);
-  if (pending?.state === "collected") return save(io, pending.broker_url, pending.token);
+  if (pending?.state === "collected") {
+    const elsewhere = otherSaved(io, pending.broker_url);
+    if (elsewhere && !replace) return refuseReplace(io, elsewhere, pending.broker_url);
+    return save(io, pending.broker_url, pending.token, true);
+  }
   complain(io, pending
     ? `Nothing to confirm yet: the request is not approved. Run: ${SETUP} login --wait`
     : `There is nothing to confirm. Run: ${SETUP} login`);
@@ -310,21 +339,10 @@ export async function tokenLogin(io: Io, opts: Options, read: () => Promise<stri
     complain(io, "That does not look like a SessionWeave token. Nothing was saved.");
     return FAILED;
   }
-  let me: Me;
-  try {
-    me = await broker.me(token);
-  } catch (e) {
-    complain(io, e instanceof BrokerError && e.status === 401 ? "The broker refused this token. Nothing was saved." : describe(e));
-    return FAILED;
-  }
-  if (me.remote_owner) {
-    complain(io, "This is a Cockpit token (remote_owner). It must not be stored on an agent's machine. Create an ordinary token instead.");
-    return FAILED;
-  }
   const pending = readPending(io.home);
-  const outcome = await save(io, broker.base, token);
+  const outcome = await save(io, broker.base, token, false);
   if (outcome.code === 0 && pending?.state === "collected" && pending.token !== token) {
-    if (!(await revokeCollected(io, pending))) complain(io, UNREVOKED);
+    if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
   }
   return outcome;
 }

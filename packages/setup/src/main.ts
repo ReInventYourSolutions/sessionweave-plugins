@@ -64,7 +64,7 @@ async function dispatch(argv: string[], io: Io): Promise<number> {
     const seconds = values.timeout === undefined ? DEFAULT_WAIT_SECONDS : /^\d{1,3}$/.test(values.timeout) ? Number(values.timeout) : 0;
     return seconds >= 5 && seconds <= 600 ? (await wait(io, seconds)).code : usage(io);
   }
-  if (values.confirm) return (await confirm(io)).code;
+  if (values.confirm) return (await confirm(io, values.replace)).code;
   if (values.reject) return (await reject(io)).code;
   const options: Options = { broker: values.broker, name: values.name, replace: values.replace };
   if (values["token-stdin"]) {
@@ -127,11 +127,13 @@ async function guidedLogin(io: Io, input: Input, ask: (question: string) => Prom
       if (outcome.code === 4) return 4;
       continue;
     } else if (outcome.need === "confirm") {
-      if (!(await ask(`Is the account ${outcome.account} yours?`))) {
+      if (!(await ask(`Is the account ${outcome.account} on "${outcome.broker}" yours?`))) {
         const rejected = await reject(io);
         return rejected.code;
       }
-      return (await confirm(io)).code;
+      const saved = await confirm(io, options.replace);
+      if (saved.need !== "replace" || !(await ask("Replace it?"))) return saved.code;
+      return (await confirm(io, true)).code;
     } else {
       return outcome.code;
     }
