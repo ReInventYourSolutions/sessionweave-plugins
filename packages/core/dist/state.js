@@ -73,18 +73,19 @@ export function saveConfig(cfg, opts) {
 const DEFAULT_PORTS = { "http:": "80", "https:": "443" };
 // An address that can be repeated in a command: no credentials, query or shell characters.
 const PLAIN_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/[\]-]+$/i;
-/** Scheme, host, port and path of a broker URL, or null if it is not one. Same answers as the Python `same_broker`. */
-function origin(url) {
-    // WHATWG repairs what the Python side refuses or reads differently: a missing "//", spaces, backslashes.
+/** Scheme, host, port and path of a broker URL, or null if it is not one. Never looser than the Python `same_broker`. */
+function brokerOrigin(url) {
+    // WHATWG repairs what the Python side refuses or reads differently: spaces, soft hyphens, non-ASCII hosts (write them
+    // in punycode), backslashes, a missing "//".
+    if (/[^!-~]|\\/.test(url))
+        return null;
     const authority = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1];
-    if (authority === undefined || /[\u0000-\u001f\u007f\\]/.test(url))
+    if (authority === undefined)
         return null;
-    // The host as written: WHATWG would also decode "%xx" and rewrite "127.1" or full-width letters.
+    // The host as written: WHATWG would also decode "%xx" and rewrite "127.1".
     const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "").toLowerCase();
-    if (/[\s%]/.test(host) || host.normalize("NFKC") !== host)
-        return null;
     // "%2e" is a dot segment to WHATWG only.
-    if (/%2e/i.test(url))
+    if (host.includes("%") || /%2e/i.test(url))
         return null;
     let u;
     try {
@@ -97,24 +98,29 @@ function origin(url) {
     if (port === "0")
         return null;
     const path = u.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
-    // A non-ASCII name is compared in its punycode form.
-    return JSON.stringify([u.protocol, /^[!-~]*$/.test(host) ? host : u.hostname, port, path]);
+    return JSON.stringify([u.protocol, host, port, path]);
 }
 /**
  * Whether two URLs name the same broker: same scheme, host (any case), effective port and path, ignoring trailing `/`
  * and then one trailing `/mcp`. False when either is not an http(s) URL.
  */
 export function sameBroker(a, b) {
-    const first = origin(a);
-    return first !== null && first === origin(b);
+    const first = brokerOrigin(a);
+    return first !== null && first === brokerOrigin(b);
 }
+/** A query or a fragment would end up in the middle of every request URL. It may hold a secret: not printed. */
+function refuseQuery(url) {
+    if (/[?#]/.test(url))
+        throw new ConfigError('The broker address must not contain "?" or "#".');
+}
+const NO_HOST = "an invalid address";
 /** Host and port only, for error messages: a URL may carry credentials. */
 function shownHost(url) {
     try {
-        return new URL(url).host || "an invalid address";
+        return new URL(url).host || NO_HOST;
     }
     catch {
-        return "an invalid address";
+        return NO_HOST;
     }
 }
 /**
@@ -135,20 +141,28 @@ export function loadConfig(opts) {
     // Printable ASCII without spaces: the HTTP library quotes anything else, token included, in its error.
     const token = typeof file.account_token === "string" ? file.account_token.trim() : "";
     const savedToken = /^[!-~]+$/.test(token) ? token : "";
+    const envUrl = env.SW_URL?.trim() ?? "";
+    const brokerUrl = envUrl || savedUrl;
+    refuseQuery(brokerUrl);
     let accountToken = env.SW_ACCOUNT_TOKEN || "";
     if (!accountToken && savedUrl && savedToken) {
-        if (env.SW_URL && !sameBroker(env.SW_URL, savedUrl)) {
-            const command = PLAIN_URL_RE.test(env.SW_URL) ? env.SW_URL : "<broker URL>";
-            throw new ConfigError(`SW_URL points to ${shownHost(env.SW_URL)}, but the saved token belongs to ${shownHost(savedUrl)}. ` +
-                `Unset SW_URL, or connect this machine to that broker: npx -y @sessionweave/setup login --broker ${command}.`);
+        refuseQuery(savedUrl);
+        if (envUrl && !sameBroker(envUrl, savedUrl)) {
+            const host = shownHost(envUrl);
+            const savedHost = shownHost(savedUrl);
+            const what = host === savedHost && host !== NO_HOST
+                ? `SW_URL and the saved token are both for ${host}, but with a different scheme or path.`
+                : `SW_URL points to ${host}, but the saved token belongs to ${savedHost}.`;
+            // Quoted, with no full stop after the command: copied as it is, it must still name the same broker.
+            const command = PLAIN_URL_RE.test(envUrl) ? envUrl : "<broker URL>";
+            throw new ConfigError(`${what} Unset SW_URL, or connect this machine to that broker with "npx -y @sessionweave/setup login --broker ${command}" and try again.`);
         }
         accountToken = savedToken;
     }
-    const brokerUrl = env.SW_URL || savedUrl;
     if (!brokerUrl || !accountToken) {
         throw new ConfigError('SessionWeave is not set up on this machine. Ask your agent to "install SessionWeave", or run npx -y @sessionweave/setup ' +
             "in a terminal, then run the command again" +
-            (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + ".");
+            (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + ".");
     }
     // The clients add their own paths: an MCP address is the same broker.
     return { brokerUrl: brokerUrl.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1"), accountToken };

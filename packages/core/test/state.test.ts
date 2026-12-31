@@ -105,6 +105,12 @@ test("sameBroker: the table of the shared contract", () => {
     ["https://b.example", "https://b.example.evil.com", false],
     ["https://b.example/a", "https://b.example", false],
     ["not a url", "not a url", false],
+    // whitespace, control and non-ASCII characters: refused before parsing
+    ["https://b.example/ ", "https://b.example", false],
+    ["https://b.example/mcp ", "https://b.example", false],
+    ["https://b.exam\u00adple", "https://b.example", false],
+    ["https://\u2603.example", "https://\u2603.example", false],
+    ["https://bücher.example", "https://xn--bcher-kva.example", false],
   ];
   for (const [a, b, same] of rows) {
     assert.equal(sameBroker(a, b), same, `${a} ${b}`);
@@ -123,7 +129,7 @@ test("sameBroker answers like the Python twin on the edges", () => {
     ["https://b.example/a/mcp", "https://b.example/a"],
     ["https://b.example?x=1#f", "https://b.example"],
     ["https://b.example.", "https://b.example."],
-    ["https://bücher.example", "https://xn--bcher-kva.example"],
+    ["https://xn--bcher-kva.example", "https://XN--BCHER-KVA.example"],
     ["https://[::1]:8443", "https://[::1]:8443/mcp"],
   ];
   for (const [a, b] of same) assert.equal(sameBroker(a, b), true, `${a} ${b}`);
@@ -143,7 +149,7 @@ test("sameBroker answers like the Python twin on the edges", () => {
     "", "b.example", "//b.example", "ftp://b.example", "ws://b.example", "wss://b.example", "file:///b.example",
     "https://", "https:b.example", "https:/b.example", "https:\\\\b.example", " https://b.example", "https://b.ex\tample",
     "https://b.example\n", "https://b .example", "https://b%2eexample", "https://b.example:0", "https://b.example:65536",
-    "https://[zz]", "https://ｂ.example",
+    "https://[zz]", "https://ｂ.example", "https://b。example", "https://b.example/é", "https://ü@b.example", "https://b.example/a b",
   ]) assert.equal(sameBroker(u, u), false, JSON.stringify(u));
 });
 
@@ -161,19 +167,57 @@ const messageOf = (h: string, env: Record<string, string>) => {
   return assert.fail("should throw");
 };
 
+const CONNECT = (url: string) =>
+  `Unset SW_URL, or connect this machine to that broker with "npx -y @sessionweave/setup login --broker ${url}" and try again.`;
+const BAD_ADDRESS = 'The broker address must not contain "?" or "#".';
+
 test("another broker: the message names both hosts, never the token or URL credentials", () => {
   const h = saved("https://u:filepw@b.example/base", "swa_file");
   assert.equal(messageOf(h, { SW_URL: "http://other.example:8080" }),
-    "SW_URL points to other.example:8080, but the saved token belongs to b.example. Unset SW_URL, or connect this " +
-      "machine to that broker: npx -y @sessionweave/setup login --broker http://other.example:8080.");
-  // an address with credentials, a query or shell characters is not repeated in the command
-  for (const url of ["https://u:envpw@other.example", "https://other.example/?k=envpw", "https://other.example/;envpw"]) {
+    "SW_URL points to other.example:8080, but the saved token belongs to b.example. " + CONNECT("http://other.example:8080"));
+  // an address with credentials or shell characters is not repeated in the command
+  for (const url of ["https://u:envpw@other.example", "https://other.example/;envpw"]) {
     const m = messageOf(h, { SW_URL: url });
-    assert.match(m, /^SW_URL points to other\.example, but the saved token belongs to b\.example\./);
-    assert.ok(m.endsWith("login --broker <broker URL>."), m);
-    assert.ok(!/envpw|filepw|swa_file/.test(m), m);
+    assert.equal(m, "SW_URL points to other.example, but the saved token belongs to b.example. " + CONNECT("<broker URL>"));
   }
   assert.ok(!messageOf(h, { SW_URL: "envpw not a url" }).includes("envpw"));
+});
+
+test("same host, other scheme or path: the message says so", () => {
+  const h = saved("https://b.example/base", "swa_file");
+  for (const url of ["http://b.example/base", "https://b.example/other"]) {
+    assert.equal(messageOf(h, { SW_URL: url }),
+      "SW_URL and the saved token are both for b.example, but with a different scheme or path. " + CONNECT(url));
+  }
+});
+
+test("an address with a query or a fragment is refused, without printing it", () => {
+  const h = saved("https://b.example", "swa_file");
+  for (const url of ["https://b.example?k=envpw", "https://b.example/#envpw", "https://other.example/?k=envpw", "https://b.example?"]) {
+    assert.equal(messageOf(h, { SW_URL: url }), BAD_ADDRESS);
+    assert.equal(messageOf(h, { SW_URL: url, SW_ACCOUNT_TOKEN: "swa_env" }), BAD_ADDRESS);
+  }
+  for (const url of ["https://b.example/?k=filepw", "https://b.example#filepw"]) {
+    const f = saved(url, "swa_file");
+    assert.equal(messageOf(f, {}), BAD_ADDRESS);
+    assert.equal(messageOf(f, { SW_URL: "https://b.example" }), BAD_ADDRESS);
+    assert.equal(messageOf(f, { SW_ACCOUNT_TOKEN: "swa_env" }), BAD_ADDRESS);
+    // the file's address is not used at all here
+    assert.equal(loadConfig({ home: f, env: { SW_URL: "https://c.example", SW_ACCOUNT_TOKEN: "swa_env" } }).brokerUrl, "https://c.example");
+  }
+});
+
+test("outer space around SW_URL or the saved address is dropped", () => {
+  const h = saved(" https://b.example/ \n", "swa_file");
+  assert.deepEqual(loadConfig({ home: h, env: { SW_URL: " https://b.example/mcp \n" } }), { brokerUrl: "https://b.example", accountToken: "swa_file" });
+  assert.deepEqual(loadConfig({ home: h, env: { SW_URL: "  " } }), { brokerUrl: "https://b.example", accountToken: "swa_file" });
+});
+
+test("an unreadable file: the message says setup replaces it", () => {
+  const h = home();
+  mkdirSync(join(h, ".sessionweave", "remote"), { recursive: true });
+  writeFileSync(join(h, ".sessionweave", "remote", "config.json"), "{nope");
+  assert.ok(messageOf(h, {}).endsWith("is unreadable or not valid JSON; setup replaces it)."));
 });
 
 test("a saved token is used only with its own saved address; SW_ACCOUNT_TOKEN always wins", () => {
