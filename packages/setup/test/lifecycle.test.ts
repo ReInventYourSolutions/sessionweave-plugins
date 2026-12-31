@@ -648,23 +648,116 @@ test("login leaves another request that appeared meanwhile and uses it", async (
 
 // ---------- round 2: a 401 that is not the broker's ----------
 
-test("a 401 without a broker code neither counts as revoked nor as refused: the file stays", async () => {
-  const notTheBroker = /HTTP 401\) did not come from the broker/;
-  const other = await broker();
-  for (const [argv, route] of [
-    [["login", "--reject"], "DELETE"], [["login", "--broker", "OTHER"], "DELETE"], [["login", "--confirm"], "GET"],
-  ] as const) {
+test("R2-4 --confirm: a 401 without a broker code keeps the file and names --reject as the way out", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await collected(b, h);
+  b.override("GET /v1/me", 401, "<html>sign in</html>");
+  const r = await h.run(["login", "--confirm"]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /HTTP 401\) did not come from the broker/);
+  assert.ok(r.err.endsWith(`To give up on this token run: ${NPX} login --reject\n`), r.err);
+  assert.equal(h.pending().token, b.tokens[0]!.token);
+});
+
+// ---------- round 3: a broker that no longer answers itself must not block ----------
+
+const stillWorks = (url: string) =>
+  `The unconfirmed token for "${url}" could not be revoked: it still works. Revoke it in that broker's Cockpit under My broker tokens.\n`;
+
+/** A collected token whose broker (a proxy in front of it, say) answers every call with an HTML 401. */
+async function behindSignIn() {
+  const b = await broker();
+  const h = new Harness();
+  await collected(b, h);
+  for (const route of ["GET /v1/me", `DELETE /v1/me/tokens/${b.tokens[0]!.token_id}`]) {
+    for (let i = 0; i < 3; i++) b.override(route, 401, "<html>sign in</html>");
+  }
+  return { b, h };
+}
+
+test("R3-1 login --broker NEW gives up on a token behind a foreign 401 and goes on", async () => {
+  const { b, h } = await behindSignIn();
+  const next = await broker();
+  const r = await h.run(["login", "--broker", next.url]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.err.includes(stillWorks(b.url)), r.err);
+  assert.match(r.out, /^Open this link/);
+  assert.equal(h.pending().broker_url, next.url);
+});
+
+test("R3-1 a bare login after 15 minutes does the same on the same broker", async () => {
+  const { b, h } = await behindSignIn();
+  h.clock += 16 * 60_000;
+  const r = await h.run(["login"]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.err.includes(stillWorks(b.url)), r.err);
+  assert.equal(h.pending().state, "waiting");
+});
+
+test("R3-1 --confirm then --reject: the user can go on", async () => {
+  const { b, h } = await behindSignIn();
+  assert.equal((await h.run(["login", "--confirm"])).code, 1);
+  assert.equal(h.pending().state, "collected");
+  const r = await h.run(["login", "--reject"]);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, stillWorks(b.url));
+  assert.deepEqual(h.files(), []);
+});
+
+// ---------- round 3: the file changes during an awaited call ----------
+
+/** Another command's collected token takes the file's place while `route` is being answered. */
+function replacedDuring(b: Fake, h: Harness, route: () => string, then: () => void = () => {}) {
+  const t = b.addToken("eve");
+  b.onCall = (c) => {
+    if (`${c.method} ${c.path}` !== route()) return;
+    b.onCall = () => {};
+    then();
+    writePending({
+      broker_url: b.url, state: "collected", token: t.token, token_id: t.token_id, account_id: t.account_id,
+      account_name: "eve", collected_at_ms: h.clock,
+    }, h.home);
+  };
+  return t;
+}
+
+test("R3-2 after a failed hand-over, a file that changed during the revoke is not deleted", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await waiting(b, h);
+  b.approve("ada");
+  let full = true;
+  const t = replacedDuring(b, h, () => `DELETE /v1/me/tokens/${b.tokens.at(-1)!.token_id}`, () => { full = false; });
+  const r = await failing("renameSync", ([, to]) => full && String(to).endsWith("pending-login.json"), () => h.run(["login", "--wait"]));
+  assert.equal(r.code, 1);
+  assert.equal(h.pending()?.token, t.token);
+});
+
+test("R3-3 --confirm acts only on the token it asked /v1/me about", async () => {
+  for (const cockpit of [false, true]) {
     const b = await broker();
     const h = new Harness();
     await collected(b, h);
-    b.override(route === "GET" ? "GET /v1/me" : `DELETE /v1/me/tokens/${b.tokens[0]!.token_id}`, 401, "<html>sign in</html>");
-    const r = await h.run(argv.map((a) => (a === "OTHER" ? other.url : a)));
-    assert.equal(r.code, 1, argv.join(" ") + r.out);
-    assert.match(r.err, notTheBroker, argv.join(" "));
-    assert.equal(h.pending()?.state, "collected", argv.join(" "));
-    assert.equal(h.pending().token, b.tokens[0]!.token);
+    b.tokens[0]!.remote_owner = cockpit;
+    const t = replacedDuring(b, h, () => "GET /v1/me");
+    const r = await h.run(["login", "--confirm"]);
+    assert.equal(r.code, 3, r.out + r.err);
+    assert.match(r.out, /^Approved for the account "eve"/);
+    assert.equal(h.pending()?.token, t.token, "the other command's token stays");
+    assert.equal(t.revoked, false);
+    assert.equal(existsSync(h.configFile()), false);
   }
-  assert.equal(other.count("POST /v1/device-logins"), 0);
+});
+
+test("R3-4 status says a 401 without a code did not come from the broker", async () => {
+  const b = await broker();
+  const h = new Harness();
+  h.save(b.url, b.addToken("ada").token);
+  b.override("GET /v1/me", 401, "<html>sign in</html>");
+  const r = await h.run(["status"]);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /Token: could not be checked \(from the saved file\)\. The answer \(HTTP 401\) did not come from the broker\./);
 });
 
 // ---------- round 2: what a token already in use says ----------

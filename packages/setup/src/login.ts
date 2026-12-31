@@ -86,7 +86,7 @@ function refuseReplace(io: Io, old: string, base: string): Outcome {
 /** The broker itself refused the credential: a 401 without its error code may come from anything in between. */
 export const refused = (e: unknown): boolean => e instanceof BrokerError && e.status === 401 && e.code !== "";
 
-/** "foreign": a 401 that is not the broker's, said here. The token's file is then kept where it can be. */
+/** "foreign": a 401 that is not the broker's, said here. It must not leave the user with no way on. */
 async function revokeCollected(io: Io, p: Collected): Promise<"revoked" | "failed" | "foreign"> {
   try {
     await new Broker(io, p.broker_url).revoke(p.token, p.token_id);
@@ -133,11 +133,7 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
       // A token is offered only to who asks for its broker, and only while it is fresh.
       if (same && io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) return askToConfirm(io, pending);
       const revoked = await revokeCollected(io, pending);
-      if (revoked === "foreign") {
-        complain(io, "It is kept: run the same command again.");
-        return FAILED;
-      }
-      if (revoked === "failed") complain(io, unrevoked(pending.broker_url));
+      if (revoked !== "revoked") complain(io, unrevoked(pending.broker_url));
       else if (same) say(io, "The approved token was not confirmed within 15 minutes: it was revoked.");
       else say(io, revokedToken(clean(pending.broker_url)));
     } else if (same) {
@@ -287,7 +283,7 @@ async function collect(io: Io, p: Waiting, a: any): Promise<Outcome> {
     const revoked = (await revokeCollected(io, collected)) === "revoked";
     complain(io, `The approved token could not be kept (${reason(e)}).${revoked ? " It was revoked." : ""}`);
     if (!revoked) complain(io, unrevoked(p.broker_url));
-    try { deletePending(io.home); } catch { /* the same trouble: the request is used up anyway */ }
+    try { drop(io, p); } catch { /* the same trouble: the request is used up anyway */ }
     complain(io, `When that is solved, run: ${loginCommand(p.broker_url)}`);
     return FAILED;
   }
@@ -388,8 +384,15 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
         `Log in again with: ${loginCommand(base)}`);
     } else {
       complain(io, `The new token did not work: ${describe(e)}`, "The previous configuration is unchanged.");
+      // A broker that no longer answers for itself may never do: there has to be a way on.
+      if (e instanceof BrokerError && e.status === 401) complain(io, `To give up on this token run: ${SETUP} login --reject`);
     }
     return FAILED;
+  }
+  if (collected) {
+    // What was asked about is this token: a file that holds something else now is another command's.
+    const now = readPending(io.home);
+    if (now?.state !== "collected" || now.token !== token) return endedElsewhere(io, now);
   }
   if (me.remote_owner) return refuseCockpitToken(io, collected);
   const old = readSaved(io.home);
@@ -486,13 +489,14 @@ export async function reject(io: Io, asked?: Collected): Promise<Outcome> {
       complain(io, "There is nothing to reject: no approved token is waiting.");
       return FAILED;
     }
-    if ((await revokeCollected(io, pending)) !== "revoked") {
+    const revoked = await revokeCollected(io, pending);
+    if (revoked === "failed") {
       complain(io, "The token could not be revoked and was not saved as this machine's token. Run the same command again, " +
         "or revoke it in the Cockpit under My broker tokens.");
       return FAILED;
     }
     drop(io, pending);
-    say(io, "Rejected: the token was revoked and nothing was saved.");
+    say(io, revoked === "revoked" ? "Rejected: the token was revoked and nothing was saved." : unrevoked(pending.broker_url));
     return DONE;
   });
 }

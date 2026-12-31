@@ -2,7 +2,7 @@
 import { ConfigError, loadConfig, type Config } from "@sessionweave/remote-core";
 import { Broker } from "./api.ts";
 import { clean, findProgram, say, type Io } from "./io.ts";
-import { brokerUrl, loginCommand, refused } from "./login.ts";
+import { brokerUrl, describe, loginCommand, refused } from "./login.ts";
 import { readPending, readSaved } from "./pending.ts";
 import { isInstalled, RUNTIMES } from "./plugin.ts";
 import { SETUP, stillMissing, type Runtime } from "./texts.ts";
@@ -47,7 +47,7 @@ async function connection(io: Io): Promise<boolean> {
     say(io, `Account: ${me.name}`, `Token: works (${source})`);
     return true;
   } catch (e) {
-    say(io, refused(e) ? `Token: refused by the broker (${source})` : `Token: could not be checked (${source}). ${clean((e as Error).message, 400)}`);
+    say(io, refused(e) ? `Token: refused by the broker (${source})` : `Token: could not be checked (${source}). ${describe(e)}`);
     return false;
   }
 }
