@@ -17173,9 +17173,15 @@ function refuseQuery(url) {
 }
 var baseAddress = (url) => url.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1");
 var PUBLIC_BROKER = "https://broker.sessionweave.com";
-function skillBroker(url) {
-  if (!url) return PUBLIC_BROKER;
-  return PLAIN_URL_RE.test(url) ? baseAddress(url) : "<broker URL>";
+function skillBroker(savedUrl) {
+  if (!PLAIN_URL_RE.test(savedUrl) || !sameBroker(savedUrl, savedUrl)) return PUBLIC_BROKER;
+  const { protocol, hostname: hostname3 } = new URL(savedUrl);
+  const local = hostname3 === "localhost" || hostname3 === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname3);
+  return protocol === "https:" || local ? baseAddress(savedUrl) : PUBLIC_BROKER;
+}
+function reportedUrl(envUrl, skill) {
+  if (!PLAIN_URL_RE.test(envUrl) || sameBroker(envUrl, skill)) return "";
+  return ` SW_URL is set to ${baseAddress(envUrl)}: use it only if it is your broker.`;
 }
 var NO_HOST = "an invalid address";
 function shownHost(url) {
@@ -17215,8 +17221,9 @@ function loadConfig(opts) {
     accountToken = savedToken;
   }
   if (!brokerUrl || !accountToken) {
+    const skill = skillBroker(savedUrl);
     throw new ConfigError(
-      `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skillBroker(brokerUrl)}/skill.md and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again` + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "."
+      `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skill}/skill.md and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again` + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "." + reportedUrl(envUrl, skill)
     );
   }
   return { brokerUrl: baseAddress(brokerUrl), accountToken };
