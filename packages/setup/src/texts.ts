@@ -66,6 +66,11 @@ export const confirmLines = (account: string, broker: string, replaces: boolean,
   ...(replaces ? ["Confirming replaces this machine's current token and ends the remote sessions it registered."] : []),
 ];
 
+export const tokenPrompt = (broker: string): string => `Paste the token for "${broker}" (it stays hidden): `;
+
+export const droppedRequest = (broker: string): string => `The request waiting for "${broker}" was dropped.`;
+export const revokedToken = (broker: string): string => `The token approved on "${broker}" was never confirmed: it was revoked.`;
+
 export const OLD_TOKEN_WORKS = "The old token still works. Revoke it in the Cockpit under My broker tokens.";
 
 /** One line for an error the broker answered with. `message` is already cleaned; `again` starts a new login. */

@@ -21,7 +21,7 @@ Each step ends quickly, so an agent can run them one at a time and ask you in be
 | `plugin <claude\|opencode\|pi> [--yes]` | Shows the install commands; with `--yes` runs them. |
 | `status` | Broker, account, token check, pending login and plugins. |
 
-Without `--broker`, the broker is `SW_URL`, else the one of the login in progress, else the saved one, else `https://broker.sessionweave.com`. An approved token that is not confirmed is revoked by the next `login` after 15 minutes, or by a `login` for another broker. A `remote_owner` (Cockpit) token is never saved.
+Without `--broker`, the broker is `SW_URL`, else the one of the login in progress, else the saved one, else `https://broker.sessionweave.com`. A token you give with `--token-stdin` never takes its destination from the login in progress: it goes to `--broker`, else `SW_URL`, else the saved broker, else the public one; if a login is in progress for another broker and none is named, nothing is read and the command asks you to name one. An approved token that is not confirmed is revoked by the next `login` after 15 minutes, or by a `login` for another broker. A `remote_owner` (Cockpit) token is never saved.
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 an answer from you is needed, 4 still waiting for the approval.
 

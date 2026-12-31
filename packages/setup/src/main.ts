@@ -6,7 +6,7 @@ import { Cancelled, complain, findProgram, Input, readAll, say, type Io } from "
 import { confirm, DEFAULT_WAIT_SECONDS, describe, login, reject, tokenLogin, wait, type Options, type Outcome } from "./login.ts";
 import { installCommands, isInstalled, isRuntime, plugin, RUNTIMES } from "./plugin.ts";
 import { status } from "./status.ts";
-import { stillMissing, USAGE, type Runtime } from "./texts.ts";
+import { stillMissing, tokenPrompt, USAGE, type Runtime } from "./texts.ts";
 
 export async function main(argv: string[], io: Io): Promise<number> {
   try {
@@ -69,7 +69,7 @@ async function dispatch(argv: string[], io: Io): Promise<number> {
   const options: Options = { broker: values.broker, name: values.name, replace: values.replace };
   if (values["token-stdin"]) {
     const input = new Input(io);
-    const read = io.isTTY ? () => input.line("Paste the token (it stays hidden): ", true) : () => readAll(io, 1024);
+    const read = io.isTTY ? (broker: string) => input.line(tokenPrompt(broker), true) : () => readAll(io, 1024);
     return (await tokenLogin(io, options, read)).code;
   }
   return (await login(io, options)).code;
@@ -111,6 +111,8 @@ async function guidedLogin(io: Io, input: Input, ask: (question: string) => Prom
   const options: Options = {};
   let outcome: Outcome = await login(io, options);
   for (;;) {
+    // The broker the user is asked about is the one the next step uses.
+    options.broker = outcome.broker;
     if (outcome.need === "replace" && !options.replace) {
       if (!(await ask("Replace it?"))) return outcome.code;
       options.replace = true;
@@ -119,21 +121,24 @@ async function guidedLogin(io: Io, input: Input, ask: (question: string) => Prom
       if (!options.name) return outcome.code;
     } else if (outcome.need === "token") {
       say(io, "If you already have a token, paste it now; press Enter to stop.");
-      const token = await input.line("Token (it stays hidden): ", true);
-      if (!token.trim()) return 1;
-      return (await tokenLogin(io, options, async () => token)).code;
+      let typed = true;
+      const saved = await tokenLogin(io, options, async (broker) => {
+        const token = await input.line(tokenPrompt(broker), true);
+        typed = token.trim() !== "";
+        return token;
+      });
+      return typed ? saved.code : 1;
     } else if (outcome.need === "waiting") {
       outcome = await wait(io, 600);
       if (outcome.code === 4) return 4;
       continue;
     } else if (outcome.need === "confirm") {
       if (!(await ask(`Is the account "${outcome.account}" on "${outcome.broker}" yours?`))) {
-        const rejected = await reject(io);
-        return rejected.code;
+        return (await reject(io, outcome.request)).code;
       }
-      const saved = await confirm(io, options.replace);
+      const saved = await confirm(io, options.replace, outcome.request);
       if (saved.need !== "replace" || !(await ask("Replace it?"))) return saved.code;
-      return (await confirm(io, true)).code;
+      return (await confirm(io, true, outcome.request)).code;
     } else {
       return outcome.code;
     }

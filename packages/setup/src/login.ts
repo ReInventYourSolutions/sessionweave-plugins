@@ -8,14 +8,22 @@ import { withLock } from "./lock.ts";
 import {
   currentPending, deletePending, readPending, readSaved, samePending, writePending, type Collected, type Pending, type Waiting,
 } from "./pending.ts";
-import { brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, linkLines, OLD_TOKEN_WORKS, SETUP } from "./texts.ts";
+import {
+  brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, droppedRequest, linkLines, OLD_TOKEN_WORKS, revokedToken, SETUP,
+} from "./texts.ts";
 
 export const DEFAULT_WAIT_SECONDS = 90;
 const UNCONFIRMED_MS = 15 * 60_000;
 const TOKEN_RE = /^swa_[A-Za-z0-9_-]{16,256}$/;
 
-/** The exit code, and what is needed to go on: the terminal asks for it. */
-export interface Outcome { code: number; need?: "name" | "replace" | "token" | "waiting" | "confirm"; account?: string; broker?: string }
+/**
+ * The exit code, and what is needed to go on: the terminal asks for it. `broker` is the one this run resolved and
+ * `request` the approval asked about: the step after the answer uses them and resolves nothing again.
+ */
+export interface Outcome {
+  code: number; need?: "name" | "replace" | "token" | "waiting" | "confirm";
+  account?: string; broker?: string; request?: Collected;
+}
 export interface Options { broker?: string; name?: string; replace?: boolean }
 
 const DONE: Outcome = { code: 0 };
@@ -72,7 +80,7 @@ function shownAddress(url: string): string {
 function refuseReplace(io: Io, old: string, base: string): Outcome {
   say(io, `This machine is connected to ${shownAddress(old)}. Connecting it to ${base} replaces that. ` +
     'If that is what you want, run the same command again and add "--replace"');
-  return { code: 3, need: "replace" };
+  return { code: 3, need: "replace", broker: base };
 }
 
 async function revokeCollected(io: Io, p: Collected): Promise<boolean> {
@@ -107,12 +115,12 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
       if (same && io.now() - pending.collected_at_ms <= UNCONFIRMED_MS) return askToConfirm(io, pending);
       if (!(await revokeCollected(io, pending))) complain(io, unrevoked(pending.broker_url));
       else if (same) say(io, "The approved token was not confirmed within 15 minutes: it was revoked.");
-      else say(io, `The token approved on "${clean(pending.broker_url)}" was never confirmed: it was revoked.`);
+      else say(io, revokedToken(clean(pending.broker_url)));
     } else if (same) {
       const resumed = await resume(io, pending);
       if (resumed) return resumed;
     } else {
-      say(io, `The request waiting for "${clean(pending.broker_url)}" was dropped.`);
+      say(io, droppedRequest(clean(pending.broker_url)));
     }
     if (samePending(readPending(io.home), pending)) deletePending(io.home);
   }
@@ -131,11 +139,11 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
   if (info.capabilities?.device_login !== true) {
     complain(io, "This broker cannot connect machines by itself. Ask its administrator for a token. Do not paste it in the chat: " +
       "run this yourself in a terminal, where the prompt is hidden:", `  ${tokenCommand(io, broker.base)}`);
-    return { code: 1, need: "token" };
+    return { code: 1, need: "token", broker: broker.base };
   }
   if (!info.login_url && !opts.name) {
     say(io, 'Which account name should this machine use? Run the same command again and add "--name NAME"');
-    return { code: 3, need: "name" };
+    return { code: 3, need: "name", broker: broker.base };
   }
 
   const answer = await broker.start({
@@ -175,7 +183,7 @@ function showRequest(io: Io, p: Waiting): Outcome {
   say(io, ...(p.verification_url
     ? linkLines(clean(p.verification_url, 2000), minutes)
     : codeLines(clean(p.user_code), tokenCommand(io, p.broker_url))));
-  return { code: 0, need: "waiting" };
+  return { code: 0, need: "waiting", broker: p.broker_url };
 }
 
 /** One question to the broker. Only an answer of the contract counts: anything else decides nothing. */
@@ -269,7 +277,7 @@ async function askToConfirm(io: Io, p: Collected): Promise<Outcome> {
   const broker = clean(p.broker_url);
   const elsewhere = otherSaved(io, p.broker_url);
   say(io, ...confirmLines(account, broker, replaces, elsewhere === null ? null : shownAddress(elsewhere)));
-  return { code: 3, need: "confirm", account, broker };
+  return { code: 3, need: "confirm", account, broker, request: p };
 }
 
 /** This token is already the saved one: a `--confirm` was stopped before it could say so. */
@@ -360,9 +368,12 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
   saveConfig({ broker_url: base, account_token: token }, { home: io.home });
   // At once: the same token must not be both saved and pending, where a later command would revoke it.
   if (!unused) deletePending(io.home);
+  const elsewhere = !collected && pending && !sameBroker(pending.broker_url, base) ? clean(pending.broker_url) : null;
+  if (elsewhere && pending?.state === "waiting") say(io, droppedRequest(elsewhere));
   if (old.token && old.token !== token && !(await retire(io, old, broker, token, me))) say(io, OLD_TOKEN_WORKS);
   if (unused) {
     if (!(await revokeCollected(io, unused))) complain(io, unrevoked(unused.broker_url));
+    else if (elsewhere) say(io, revokedToken(elsewhere));
     deletePending(io.home);
   }
   say(io, `Connected to ${base} as ${me.name}.`);
@@ -403,11 +414,19 @@ async function retire(io: Io, old: { brokerUrl: string; token: string }, broker:
   }
 }
 
-export async function confirm(io: Io, replace = false): Promise<Outcome> {
+/** The answer was about `asked`: it is not used for a request that took its place since. */
+function changedSince(io: Io, pending: Pending | null, asked: Collected | undefined): boolean {
+  if (!asked || (pending?.state === "collected" && pending.token === asked.token)) return false;
+  complain(io, "Another setup command changed the login request. Run this command again.");
+  return true;
+}
+
+export async function confirm(io: Io, replace = false, asked?: Collected): Promise<Outcome> {
   if (!canSave(io, NOT_CHANGED)) return FAILED;
   return withLock(io, async () => {
     const { pending, inUse } = currentPending(io.home);
     if (inUse) return alreadyInUse(io, inUse);
+    if (changedSince(io, pending, asked)) return FAILED;
     if (pending?.state === "collected") {
       const elsewhere = otherSaved(io, pending.broker_url);
       if (elsewhere && !replace) return refuseReplace(io, elsewhere, pending.broker_url);
@@ -420,7 +439,7 @@ export async function confirm(io: Io, replace = false): Promise<Outcome> {
   });
 }
 
-export async function reject(io: Io): Promise<Outcome> {
+export async function reject(io: Io, asked?: Collected): Promise<Outcome> {
   if (!canSave(io, NOT_CHANGED)) return FAILED;
   return withLock(io, async () => {
     const { pending, inUse } = currentPending(io.home);
@@ -428,6 +447,7 @@ export async function reject(io: Io): Promise<Outcome> {
       complain(io, "This token is already this machine's token, so it was not revoked.");
       return FAILED;
     }
+    if (changedSince(io, pending, asked)) return FAILED;
     if (pending?.state !== "collected") {
       complain(io, "There is nothing to reject: no approved token is waiting.");
       return FAILED;
@@ -443,16 +463,29 @@ export async function reject(io: Io): Promise<Outcome> {
   });
 }
 
-/** `read` gives what the user typed or piped, or null when it was too long. It is not called if nothing can be saved. */
-export async function tokenLogin(io: Io, opts: Options, read: () => Promise<string | null>): Promise<Outcome> {
+/**
+ * `read` gives what the user typed or piped for the broker it is told, or null when it was too long. It is not called if
+ * nothing can be saved. A token the user holds never takes its destination from the pending request.
+ */
+export async function tokenLogin(io: Io, opts: Options, read: (broker: string) => Promise<string | null>): Promise<Outcome> {
   const named = namedBroker(io, opts.broker);
   if (named !== undefined) brokerAddress(named);
   if (!canSave(io, NOT_REQUESTED)) return FAILED;
-  const base = new Broker(io, brokerUrl(io, opts.broker, readPending(io.home))).base;
+  const destination = named ?? (readSaved(io.home).brokerUrl || DEFAULT_BROKER);
+  const pending = readPending(io.home);
+  if (named === undefined && pending && !sameBroker(pending.broker_url, destination)) {
+    complain(io, "A login is in progress for another broker than the one this token would go to. " +
+      "Nothing was read or sent. Say which broker the token is for:",
+      ...[destination, pending.broker_url].map((url) => `  ${tokenCommand(io, brokerAddress(url))}`));
+    return { code: 2 };
+  }
+  const base = new Broker(io, destination).base;
   const elsewhere = otherSaved(io, base);
   if (elsewhere && !opts.replace) return refuseReplace(io, elsewhere, base);
 
-  const token = (await read())?.trim() ?? "";
+  // At a terminal the prompt names it.
+  if (named === undefined && !io.isTTY) say(io, `The token will be sent to the broker "${base}".`);
+  const token = (await read(base))?.trim() ?? "";
   if (!TOKEN_RE.test(token)) {
     complain(io, "That does not look like a SessionWeave token. Nothing was saved.");
     return FAILED;

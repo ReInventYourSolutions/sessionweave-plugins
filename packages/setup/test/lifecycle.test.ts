@@ -183,7 +183,7 @@ test("--token-stdin with the collected token itself does not revoke it", async (
   const h = new Harness();
   await collected(b, h);
   const t = b.tokens[0]!;
-  assert.equal((await h.run(["login", "--token-stdin"], { stdin: t.token })).code, 0);
+  assert.equal((await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: t.token })).code, 0);
   assert.equal(t.revoked, false);
   assert.deepEqual(h.files(), ["config.json"]);
 });
@@ -360,4 +360,192 @@ test("--timeout sleeps what is left and asks once more", async () => {
   assert.equal(r.code, 4);
   assert.equal(b.count(TOKEN_ROUTE), 2);
   assert.ok(h.clock - start <= 5_100);
+});
+
+// ---------- S1: the broker asked about is the broker used ----------
+
+/** A request for `b`, as another command would leave it. An `expired` one is over at the broker. */
+function pendingFor(b: Fake, h: Harness, expired = false): void {
+  writePending({
+    broker_url: b.url, state: "waiting", device_code: expired ? "swd_gone" : "swd_another", user_code: null,
+    verification_url: `${b.url}/c`, expires_at_ms: h.clock + 900_000,
+  }, h.home);
+}
+
+test("in a terminal, the pasted token goes to the broker of the question, though the pending file is gone by then", async () => {
+  const asked = await broker();
+  asked.info.device_login = false;
+  const saved = await broker();
+  const h = new Harness();
+  h.save(saved.url, saved.addToken("ada").token);
+  // The bare run resolves to this request's broker; it turns out to be over, and its file goes.
+  pendingFor(asked, h, true);
+  const t = asked.addToken("lin");
+  const r = await h.run([], { isTTY: true, stdin: `y\n${t.token}\n` });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.err.includes(`Paste the token for "${asked.url}" (it stays hidden): `), r.err);
+  assert.equal(h.config().broker_url, asked.url);
+  assert.ok(saved.calls.every((c) => c.token !== t.token), "the pasted token went to another broker");
+  assert.equal((r.out.match(/Replace it\?/g) ?? []).length, 1, "no question is asked twice");
+});
+
+test("in a terminal, a pending file that changes during a question does not change the broker", async () => {
+  for (const question of ["(it stays hidden)", "Replace it?", "Account name:"]) {
+    const asked = await broker();
+    const changed = await broker();
+    const h = new Harness();
+    pendingFor(asked, h, true);
+    const t = asked.addToken("lin");
+    let stdin: string;
+    if (question === "(it stays hidden)") {
+      asked.info.device_login = false;
+      stdin = `${t.token}\n`;
+    } else if (question === "Replace it?") {
+      h.save("http://127.0.0.1:1", `swa_${"o".repeat(30)}`);
+      asked.info.device_login = false;
+      stdin = `y\n${t.token}\n`;
+    } else {
+      asked.info.login_url = null;
+      asked.autoApprove = true;
+      stdin = "lin\ny\n";
+    }
+    h.onWrite = (text) => { if (text.includes(question)) pendingFor(changed, h); };
+    const r = await h.run([], { isTTY: true, stdin });
+    assert.equal(r.code, 0, `${question}: ${r.out}${r.err}`);
+    assert.equal(h.config().broker_url, asked.url, question);
+    assert.ok(changed.calls.every((c) => c.token === null && c.path !== "/v1/device-logins"), question);
+  }
+});
+
+test("in a terminal, the yes or no about an account is not used for another token", async () => {
+  for (const answer of ["y\n", "n\n"]) {
+    const b = await broker();
+    const h = new Harness();
+    await collected(b, h);
+    const other = b.addToken("eve");
+    h.onWrite = (text) => {
+      if (!text.includes("yours?")) return;
+      writePending({
+        broker_url: b.url, state: "collected", token: other.token, token_id: other.token_id, account_id: other.account_id,
+        account_name: "eve", collected_at_ms: h.clock,
+      }, h.home);
+    };
+    h.env.SW_URL = b.url;
+    const r = await h.run([], { isTTY: true, stdin: answer });
+    assert.equal(r.code, 1, answer);
+    assert.equal(existsSync(h.configFile()), false);
+    assert.equal(other.revoked, false);
+  }
+});
+
+test("the token prompt names the destination", async () => {
+  const b = await broker();
+  const h = new Harness();
+  const t = b.addToken("ada");
+  const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: `${t.token}\r`, isTTY: true });
+  assert.ok(r.err.startsWith(`Paste the token for "${b.url}" (it stays hidden): `), r.err);
+});
+
+test("--token-stdin without a terminal says where the token goes when no broker was named", async () => {
+  const b = await broker();
+  const elsewhere = await broker();
+  const h = new Harness();
+  const t = b.addToken("ada");
+  h.save(b.url, t.token);
+  let printed = "";
+  let printedAtSend = "";
+  h.onWrite = (text) => {
+    printed += text;
+    // While the token is being read and sent, a request appears: the broker is already settled.
+    if (text.includes("will be sent")) pendingFor(elsewhere, h);
+  };
+  b.onCall = () => { printedAtSend ||= printed; };
+  const r = await h.run(["login", "--token-stdin"], { stdin: t.token });
+  assert.equal(r.code, 0, r.err);
+  assert.ok(printedAtSend.includes(`The token will be sent to the broker "${b.url}".`), printedAtSend);
+  assert.equal(elsewhere.calls.length, 0);
+
+  h.env.SW_URL = b.url;
+  assert.doesNotMatch((await h.run(["login", "--token-stdin"], { stdin: t.token })).out, /will be sent/);
+  h.env.SW_URL = undefined;
+  assert.doesNotMatch((await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: t.token })).out, /will be sent/);
+});
+
+// ---------- S2: a token the user supplies never takes its destination from the pending request ----------
+
+test("--token-stdin refuses, before reading, when a request for another broker is in progress", async () => {
+  for (const state of ["waiting", "collected"]) {
+    for (const isTTY of [false, true]) {
+      const saved = await broker();
+      const other = await broker();
+      const h = new Harness();
+      const t = saved.addToken("ada");
+      h.save(saved.url, t.token);
+      if (state === "waiting") await waiting(other, h, ["--replace"]);
+      else await collected(other, h, "ada", ["--replace"]);
+      const before = fs.readFileSync(h.pendingFile(), "utf8");
+      const calls = [saved.calls.length, other.calls.length];
+      const r = await h.run(["login", "--token-stdin"], { stdin: t.token, isTTY });
+      assert.equal(r.code, 2, r.out + r.err);
+      assert.equal(r.err, [
+        "A login is in progress for another broker than the one this token would go to. Nothing was read or sent. Say which broker the token is for:",
+        `  ${NPX} login --broker ${saved.url} --token-stdin`,
+        `  ${NPX} login --broker ${other.url} --replace --token-stdin`,
+        "",
+      ].join("\n"));
+      assert.equal(r.out, "");
+      assert.equal(h.stdin.readableDidRead, false, "the token was read");
+      assert.deepEqual([saved.calls.length, other.calls.length], calls);
+      assert.equal(fs.readFileSync(h.pendingFile(), "utf8"), before);
+    }
+  }
+});
+
+test("with nothing saved, a request for another broker than the public one is refused the same way", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await waiting(b, h);
+  const r = await h.run(["login", "--token-stdin"], { stdin: `swa_${"a".repeat(30)}` });
+  assert.equal(r.code, 2);
+  assert.match(r.err, /--broker https:\/\/broker\.sessionweave\.com --token-stdin\n/);
+  assert.match(r.err, new RegExp(`--broker ${b.url} --token-stdin\\n`));
+});
+
+test("--token-stdin with --broker or SW_URL goes there, and says what happens to the other request", async () => {
+  for (const how of ["flag", "env"]) {
+    const saved = await broker();
+    const other = await broker();
+    const h = new Harness();
+    h.save(saved.url, saved.addToken("ada").token);
+    await collected(other, h, "ada", ["--replace"]);
+    const t = saved.addToken("ada");
+    if (how === "env") h.env.SW_URL = saved.url;
+    const r = await h.run(how === "env" ? ["login", "--token-stdin"] : ["login", "--broker", saved.url, "--token-stdin"], { stdin: t.token });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(h.config().account_token, t.token);
+    assert.equal(other.tokens[0]!.revoked, true);
+    assert.ok(r.out.includes(`The token approved on "${other.url}" was never confirmed: it was revoked.\n`), r.out);
+    assert.ok(other.calls.every((c) => c.token !== t.token));
+  }
+  const saved = await broker();
+  const other = await broker();
+  const h = new Harness();
+  await waiting(other, h);
+  const t = saved.addToken("ada");
+  const r = await h.run(["login", "--broker", saved.url, "--token-stdin"], { stdin: t.token });
+  assert.ok(r.out.includes(`The request waiting for "${other.url}" was dropped.\n`), r.out);
+});
+
+test("in a terminal, the broker just asked about is carried to the token, without another question", async () => {
+  const saved = await broker();
+  const other = await broker();
+  const h = new Harness();
+  h.save(saved.url, saved.addToken("ada").token);
+  pendingFor(other, h, true);
+  other.info.device_login = false;
+  const t = other.addToken("lin");
+  const r = await h.run([], { isTTY: true, stdin: `y\n${t.token}\n` });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(h.config().account_token, t.token);
+  assert.ok(saved.calls.every((c) => c.token !== t.token));
 });

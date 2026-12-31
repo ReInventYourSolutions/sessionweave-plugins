@@ -32,6 +32,10 @@ export class Harness {
   env: Record<string, string | undefined> = { PATH: this.bin, CALLS: this.log };
   clock = 1_000_000;
   onSleep: () => void = () => {};
+  /** Called with everything written, as it is written: to change things between a question and its answer. */
+  onWrite: (text: string) => void = () => {};
+  /** The stdin of the last run. */
+  stdin: Readable = Readable.from([]);
   spawned: Array<{ command: string; args: string[]; options: SpawnOptions }> = [];
   /** Secrets the brokers do not know about (tokens typed by hand). */
   extraSecrets: string[] = [];
@@ -84,9 +88,9 @@ export class Harness {
       home: this.home,
       platform: opts.platform ?? "linux",
       hostname: "test-host",
-      stdin: Readable.from(opts.stdin === undefined ? [] : [Buffer.from(opts.stdin)]),
-      stdout: { write: (s: string | Uint8Array) => { out += String(s); return true; } },
-      stderr: { write: (s: string | Uint8Array) => { err += String(s); return true; } },
+      stdin: (this.stdin = Readable.from(opts.stdin === undefined ? [] : [Buffer.from(opts.stdin)])),
+      stdout: { write: (s: string | Uint8Array) => { out += String(s); this.onWrite(String(s)); return true; } },
+      stderr: { write: (s: string | Uint8Array) => { err += String(s); this.onWrite(String(s)); return true; } },
       isTTY: opts.isTTY ?? false,
       fetch: globalThis.fetch === REAL_FETCH ? loopbackOnly : globalThis.fetch,
       spawn: ((command: string, args: string[], options: SpawnOptions) => {
