@@ -141,11 +141,12 @@ function skillBroker(savedUrl) {
     const local = hostname === "localhost" || hostname === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname);
     return protocol === "https:" || local ? baseAddress(savedUrl) : PUBLIC_BROKER;
 }
-/** SW_URL as data, when it can be repeated and is not the broker already named. */
+/** SW_URL as data, when it is not the broker already named: host and port only, never a path it chose. */
 function reportedUrl(envUrl, skill) {
-    if (!PLAIN_URL_RE.test(envUrl) || sameBroker(envUrl, skill))
+    if (!envUrl || sameBroker(envUrl, skill))
         return "";
-    return ` SW_URL is set to ${baseAddress(envUrl)}: use it only if it is your broker.`;
+    const host = PLAIN_URL_RE.test(envUrl) && sameBroker(envUrl, envUrl) ? new URL(envUrl).host : "";
+    return ` SW_URL is set to ${host && host.length <= 100 ? host : "another address"}: use it only if it is your broker.`;
 }
 const NO_HOST = "an invalid address";
 /** Host and port only, for error messages: a URL may carry credentials. */
@@ -196,7 +197,7 @@ export function loadConfig(opts) {
     if (!brokerUrl || !accountToken) {
         const skill = skillBroker(savedUrl);
         throw new ConfigError(`SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skill}/skill.md ` +
-            'and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup in a terminal, then run the command again' +
+            `and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup --broker ${skill} in a terminal, then run the command again` +
             (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "." + reportedUrl(envUrl, skill));
     }
     return { brokerUrl: baseAddress(brokerUrl), accountToken };

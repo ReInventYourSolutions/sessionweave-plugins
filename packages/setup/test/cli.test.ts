@@ -159,6 +159,21 @@ test("--broker alone in a terminal is the guided way, in words for a person", as
   assert.equal(h.config().broker_url, b.url);
 });
 
+test("--broker wins over SW_URL, in the guided way and with login", async () => {
+  const named = await broker();
+  const env = await broker();
+  const h = new Harness();
+  h.env.SW_URL = env.url;
+  h.onSleep = () => named.approve("ada");
+  const r = await h.run(["--broker", named.url], { isTTY: true, stdin: "y\n" });
+  assert.equal(r.code, 0, r.out + r.err);
+  assert.equal(h.config().broker_url, named.url);
+  const agent = new Harness();
+  agent.env.SW_URL = env.url;
+  assert.equal((await agent.run(["login", "--broker", named.url])).code, 0);
+  assert.equal(env.calls.length, 0);
+});
+
 test("--broker alone without a terminal stays wrong usage, and login --broker keeps the words for an agent", async () => {
   const b = await broker();
   const h = new Harness();

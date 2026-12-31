@@ -13,7 +13,7 @@ broker could reach another one.
 - A saved token that is not printable ASCII is not used; a broker address with `?` or `#` is refused without being
   printed.
 - "Not set up" says what to tell the agent, with the address of the broker you saved (https or this machine), else
-  the public one. An address from `SW_URL` is only reported.
+  the public one. Of an address from `SW_URL` only the host and port are reported.
 - To update: Claude Code `claude plugin marketplace update sessionweave` then
   `claude plugin update sessionweave@sessionweave`; opencode `opencode plugin update`; pi
   `pi update git:github.com/ReInventYourSolutions/sessionweave-plugins`. Then restart the agent.
