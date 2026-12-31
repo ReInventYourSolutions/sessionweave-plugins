@@ -67,16 +67,33 @@ test("in a terminal, no arguments goes through every step and installs only afte
   assert.deepEqual(h.calls().at(-1), ["pi", "install", "git:github.com/ReInventYourSolutions/sessionweave-plugins"]);
 });
 
-test("in a terminal, an account that is not yours is rejected", async () => {
+test("in a terminal, an account that is not yours is rejected and setup stops there", async () => {
   const b = await broker();
   const h = new Harness();
   h.env.SW_URL = b.url;
   h.onSleep = () => b.approve("eve");
-  const r = await h.run([], { isTTY: true, stdin: "n\n" });
-  assert.equal(r.code, 0);
-  assert.match(r.out, /Rejected: the token was revoked/);
+  h.fake("pi", "echo nothing");
+  const r = await h.run([], { isTTY: true, stdin: "n\ny\n" });
+  assert.equal(r.code, 1);
+  assert.ok(r.out.endsWith("Rejected: the token was revoked and nothing was saved.\nTo try again, run the same command again.\n"), r.out);
+  assert.doesNotMatch(r.out, /plugin|Run these now/);
+  assert.deepEqual(h.calls(), []);
   assert.equal(b.tokens[0]!.revoked, true);
   assert.deepEqual(h.files(), []);
+});
+
+test("in a terminal, a rejected token that cannot be revoked still says that nothing was saved", async () => {
+  const b = await broker();
+  const h = new Harness();
+  h.env.SW_URL = b.url;
+  h.onSleep = () => b.approve("eve");
+  // A 401 that is not the broker's: the request is given up, the token is not known to be revoked.
+  b.onCall = (c) => { if (c.method === "DELETE") b.override(`DELETE ${c.path}`, 401, "<html>"); };
+  h.fake("pi", "echo nothing");
+  const r = await h.run([], { isTTY: true, stdin: "n\ny\n" });
+  assert.equal(r.code, 1);
+  assert.ok(r.out.endsWith("Nothing was saved. To try again, run the same command again.\n"), r.out + r.err);
+  assert.deepEqual(h.calls(), []);
 });
 
 test("in a terminal, it asks for the account name or a token when the broker needs them", async () => {

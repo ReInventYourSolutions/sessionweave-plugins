@@ -152,11 +152,16 @@ function skillBroker(savedUrl: string): string {
   return protocol === "https:" || local ? baseAddress(savedUrl) : PUBLIC_BROKER;
 }
 
+/** All that a message may repeat of SW_URL: host and port, and only of a plain address. */
+function envHost(envUrl: string): string {
+  const host = PLAIN_URL_RE.test(envUrl) && sameBroker(envUrl, envUrl) ? new URL(envUrl).host : "";
+  return host && host.length <= 100 ? host : "another address";
+}
+
 /** SW_URL as data, when it is not the broker already named: host and port only, never a path it chose. */
 function reportedUrl(envUrl: string, skill: string): string {
   if (!envUrl || sameBroker(envUrl, skill)) return "";
-  const host = PLAIN_URL_RE.test(envUrl) && sameBroker(envUrl, envUrl) ? new URL(envUrl).host : "";
-  return ` SW_URL is set to ${host && host.length <= 100 ? host : "another address"}: use it only if it is your broker.`;
+  return ` SW_URL is set to ${envHost(envUrl)}: use it only if it is your broker.`;
 }
 
 const NO_HOST = "an invalid address";
@@ -190,15 +195,13 @@ export function loadConfig(opts?: StateOptions & { env?: Record<string, string |
   if (!accountToken && savedUrl && savedToken) {
     refuseQuery(savedUrl);
     if (envUrl && !sameBroker(envUrl, savedUrl)) {
-      const host = shownHost(envUrl);
       const savedHost = shownHost(savedUrl);
-      const what = host === savedHost && host !== NO_HOST
-        ? `SW_URL and the saved token are both for ${host}, but with a different scheme or path.`
-        : `SW_URL points to ${host}, but the saved token belongs to ${savedHost}.`;
-      // Quoted, with no full stop after the command: copied as it is, it must still name the same broker.
-      const command = PLAIN_URL_RE.test(envUrl) ? envUrl : "<broker URL>";
+      const what = shownHost(envUrl) === savedHost && savedHost !== NO_HOST
+        ? `SW_URL and the saved token are both for ${savedHost}, but with a different scheme or path.`
+        : `SW_URL points to ${envHost(envUrl)}, but the saved token belongs to ${savedHost}.`;
+      // The address is left for the user to fill in: a project may have set SW_URL.
       throw new ConfigError(
-        `${what} Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker ${command}" and try again.`,
+        `${what} Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker <broker URL>" and try again.`,
       );
     }
     accountToken = savedToken;

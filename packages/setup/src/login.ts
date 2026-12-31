@@ -539,6 +539,7 @@ export async function reject(io: Io, asked?: Collected): Promise<Outcome> {
     }
     drop(io, pending);
     say(io, revoked === "revoked" ? "Rejected: the token was revoked and nothing was saved." : unrevoked(pending.broker_url));
+    if (io.guided) say(io, `${revoked === "revoked" ? "" : "Nothing was saved. "}To try again, run the same command again.`);
     return DONE;
   });
 }

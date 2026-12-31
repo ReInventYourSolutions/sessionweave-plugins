@@ -139,7 +139,9 @@ async function guidedLogin(
       continue;
     } else if (outcome.need === "confirm") {
       if (!(await ask(`Is the account "${outcome.account}" on "${outcome.broker}" yours?`))) {
-        return (await reject(io, outcome.request)).code;
+        // Not their account: nothing more is set up.
+        await reject(io, outcome.request);
+        return 1;
       }
       const saved = await confirm(io, options.replace, outcome.request);
       if (saved.need !== "replace" || !(await ask("Replace it?"))) return saved.code;

@@ -218,15 +218,14 @@ const CONNECT = (url: string) =>
   `Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker ${url}" and try again.`;
 const BAD_ADDRESS = 'The broker address must not contain "?" or "#".';
 
-test("another broker: the message names both hosts, never the token or URL credentials", () => {
+test("another broker: the message names both hosts, never the token, URL credentials or SW_URL itself", () => {
   const h = saved("https://u:filepw@b.example/base", "swa_file");
-  assert.equal(messageOf(h, { SW_URL: "http://other.example:8080" }),
-    "SW_URL points to other.example:8080, but the saved token belongs to b.example. " + CONNECT("http://other.example:8080"));
-  // an address with credentials or shell characters is not repeated in the command
-  for (const url of ["https://u:envpw@other.example", "https://other.example/;envpw"]) {
-    const m = messageOf(h, { SW_URL: url });
-    assert.equal(m, "SW_URL points to other.example, but the saved token belongs to b.example. " + CONNECT("<broker URL>"));
-  }
+  const said = (host: string) => `SW_URL points to ${host}, but the saved token belongs to b.example. ` + CONNECT("<broker URL>");
+  assert.equal(messageOf(h, { SW_URL: "http://other.example:8080/run-this" }), said("other.example:8080"));
+  // of an address with credentials or shell characters, or with a very long host, not even the host is repeated
+  for (const url of [
+    "https://u:envpw@other.example", "https://other.example/;envpw", "https://run;envpw.example", `https://${"a".repeat(101)}.example`,
+  ]) assert.equal(messageOf(h, { SW_URL: url }), said("another address"), url);
   assert.ok(!messageOf(h, { SW_URL: "envpw not a url" }).includes("envpw"));
 });
 
@@ -234,7 +233,7 @@ test("same host, other scheme or path: the message says so", () => {
   const h = saved("https://b.example/base", "swa_file");
   for (const url of ["http://b.example/base", "https://b.example/other"]) {
     assert.equal(messageOf(h, { SW_URL: url }),
-      "SW_URL and the saved token are both for b.example, but with a different scheme or path. " + CONNECT(url));
+      "SW_URL and the saved token are both for b.example, but with a different scheme or path. " + CONNECT("<broker URL>"));
   }
 });
 
