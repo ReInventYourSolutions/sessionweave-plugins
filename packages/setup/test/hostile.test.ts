@@ -75,7 +75,7 @@ test("an exact link is accepted, with a port, a path and percent escapes", async
     answerWith(b, link);
     const r = await h.run(["login", "--broker", b.url]);
     assert.equal(r.code, 0, link + r.err);
-    assert.equal(r.out.split("\n")[1], `  ${link}&via=${encodeURIComponent(b.url)}`);
+    assert.equal(r.out.split("\n")[2], `  ${link}&via=${encodeURIComponent(b.url)}`);
   }
 });
 
@@ -92,17 +92,17 @@ test("the link carries the address setup was given, and the text names it", asyn
   b.override("POST /relay/v1/device-logins/token", 200, { status: "pending" });
   const link = `${GOOD}&via=${encodeURIComponent(`${b.url}/relay`)}`;
   assert.ok(link.includes("%3A%2F%2F") && link.endsWith("%2Frelay"), link);
-  const named = `Broker: ${b.url}/relay. The page must show the same address.`;
+  const named = `Broker: ${b.url}/relay. Show the user both lines. The page must show exactly this broker address; if not, deny.`;
 
   const first = await h.run(["login"]);
   assert.equal(first.code, 0, first.err);
-  assert.deepEqual(first.out.split("\n").slice(1, 3), [`  ${link}`, named]);
+  assert.deepEqual(first.out.split("\n").slice(0, 3), [named, "Open this link to connect this machine:", `  ${link}`]);
   assert.equal(h.pending().verification_url, link);
   const again = await h.run(["login"]);
   assert.equal(again.out, first.out);
 
   const shown = await h.run(["status"]);
-  assert.ok(shown.out.includes(`Pending login: waiting for approval, ${link}\n  ${named}\n`), shown.out);
+  assert.ok(shown.out.includes(`Pending login: waiting for approval\n  ${named}\n  ${link}\n`), shown.out);
 
   // "&" means something to a shell: no command holds the link.
   for (const line of [first, again, shown].flatMap((r) => (r.out + r.err).split("\n"))) {
@@ -202,4 +202,34 @@ test("invalid_request has a text of ours, with the rule for names when --name wa
     assert.equal(r.code, 1);
     assert.equal(r.err, said);
   }
+});
+
+// ---------- commands ----------
+
+test("every command setup prints starts in the home directory, away from a project's npm settings", async () => {
+  const b = await broker();
+  const printed: string[] = [];
+  const see = async (h: Harness, argv: string[], opts: { stdin?: string } = {}) => {
+    const r = await h.run(argv, opts);
+    printed.push(r.out, r.err);
+  };
+  const h = new Harness();
+  h.fake("pi", "echo nothing");
+  await see(h, ["--help"]);
+  await see(h, ["status"]);
+  await see(h, ["login", "--wait"]);
+  await see(h, ["login", "--confirm"]);
+  await see(h, ["login", "--broker", b.url]);
+  await see(h, ["login", "--confirm"]);
+  b.approve("ada");
+  await see(h, ["login", "--wait"]);
+  b.info.login_url = null;
+  await see(new Harness(), ["login", "--broker", b.url, "--name", "ada"]);
+  b.info.device_login = false;
+  await see(new Harness(), ["login", "--broker", b.url]);
+
+  const all = printed.join("");
+  const commands = all.match(/.{0,8}npx -y @sessionweave\/setup/g)!;
+  assert.ok(commands.length >= 9, String(commands.length));
+  for (const found of commands) assert.equal(found, "cd ~ && npx -y @sessionweave/setup");
 });

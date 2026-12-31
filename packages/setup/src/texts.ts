@@ -2,7 +2,8 @@
 export const CHANNELS_VERIFIED: boolean = false;
 
 export const DEFAULT_BROKER = "https://broker.sessionweave.com";
-export const SETUP = "npx -y @sessionweave/setup";
+/** From the home directory: a project's `.npmrc` can point the scope of the package at another registry. */
+export const SETUP = "cd ~ && npx -y @sessionweave/setup";
 
 export const USAGE = `Usage: ${SETUP} <command>
 
@@ -42,14 +43,15 @@ export function stillMissing(runtime: Runtime | "other", channelsVerified = CHAN
   }
 }
 
-/** Printed with the link: the page shows the address the link carries, for the user to compare. */
-export const brokerLine = (address: string): string => `Broker: ${address}. The page must show the same address.`;
+/** Printed before the link: the user compares this address with the one the page shows. */
+export const brokerLine = (address: string): string =>
+  `Broker: ${address}. Show the user both lines. The page must show exactly this broker address; if not, deny.`;
 
 /** The link holds "&": it is never part of a command. */
 export const linkLines = (url: string, address: string, minutes: number): string[] => [
+  brokerLine(address),
   "Open this link to connect this machine:",
   `  ${url}`,
-  brokerLine(address),
   `It works on any device for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. After approving, run: ${SETUP} login --wait`,
   "Not connected yet: show this link to the user.",
 ];

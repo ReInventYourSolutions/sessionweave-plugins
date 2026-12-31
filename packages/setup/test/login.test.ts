@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { broker, Harness, mode } from "./harness.ts";
 
-const NPX = "npx -y @sessionweave/setup";
+const NPX = "cd ~ && npx -y @sessionweave/setup";
 
 test("the whole link path: login, approval, wait, confirm", async () => {
   const b = await broker();
@@ -15,9 +15,9 @@ test("the whole link path: login, approval, wait, confirm", async () => {
   const first = await h.run(["login", "--broker", b.url]);
   assert.equal(first.code, 0);
   assert.equal(first.out, [
+    `Broker: ${b.url}. Show the user both lines. The page must show exactly this broker address; if not, deny.`,
     "Open this link to connect this machine:",
     `  https://cockpit.example.com/connect#code=BCDF-GHJK&broker=brk_0123456789abcdef&via=${encodeURIComponent(b.url)}`,
-    `Broker: ${b.url}. The page must show the same address.`,
     `It works on any device for 15 minutes. After approving, run: ${NPX} login --wait`,
     "Not connected yet: show this link to the user.",
     "",
@@ -264,7 +264,7 @@ test("an unconfirmed token older than 15 minutes is revoked once, then login goe
   h.clock += 15 * 60_000 + 1;
   const r = await h.run(["login", "--broker", b.url]);
   assert.equal(r.code, 0);
-  assert.match(r.out, /^The approved token was not confirmed within 15 minutes: it was revoked\.\nOpen this link/);
+  assert.match(r.out, /^The approved token was not confirmed within 15 minutes: it was revoked\.\nBroker: [^\n]+\nOpen this link/);
   assert.deepEqual(b.deletes(), [`/v1/me/tokens/${old.token_id}`]);
   assert.equal(old.revoked, true);
   assert.equal(h.pending().state, "waiting");
@@ -362,8 +362,8 @@ test("replacing another broker's token needs --replace, and never sends it there
   const waited = await collected(two, h, "ada", ["--replace"]);
   assert.equal(waited.out, [
     `Approved for the account "ada" on the broker "${two.url}".`,
-    "Ask the user whether this account is theirs. If yes, run: npx -y @sessionweave/setup login --confirm --replace",
-    "If not, run: npx -y @sessionweave/setup login --reject",
+    "Ask the user whether this account is theirs. If yes, run: cd ~ && npx -y @sessionweave/setup login --confirm --replace",
+    "If not, run: cd ~ && npx -y @sessionweave/setup login --reject",
     `This machine is connected to ${one.url}. Confirming replaces that connection.`,
     "",
   ].join("\n"));
@@ -483,7 +483,7 @@ test("a broker without device login asks for a token", async () => {
     assert.equal(r.out + r.err,
       "This broker cannot connect machines by itself. Ask its administrator for a token. Do not paste it in the chat: " +
       "run this yourself in a terminal, where the prompt is hidden:\n" +
-      `  npx -y @sessionweave/setup login --broker ${b.url} --token-stdin\n`);
+      `  cd ~ && npx -y @sessionweave/setup login --broker ${b.url} --token-stdin\n`);
     assert.equal(b.count("POST /v1/device-logins"), 0);
   }
 });
@@ -675,7 +675,7 @@ test("a token collected from another broker is not offered: it is revoked there,
     h.clock += age;
     const r = await h.run(["login", "--broker", two.url]);
     assert.equal(r.code, 0);
-    assert.match(r.out, /^The [^\n]+\nOpen this link/);
+    assert.match(r.out, /^The [^\n]+\nBroker: [^\n]+\nOpen this link/);
     assert.equal(r.err, "");
     assert.deepEqual(one.deletes(), [`/v1/me/tokens/${unused.token_id}`]);
     assert.equal(unused.revoked, true);

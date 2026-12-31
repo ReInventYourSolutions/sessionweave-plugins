@@ -19,7 +19,7 @@ test("status: connected from the file, with the runtimes found on the PATH", asy
     "claude: plugin installed",
     ...stillMissing("claude").map((l) => `  ${l}`),
     "pi: plugin not installed",
-    "  To install it: npx -y @sessionweave/setup plugin pi",
+    "  To install it: cd ~ && npx -y @sessionweave/setup plugin pi",
     "",
   ].join("\n"));
   assert.deepEqual(h.calls(), [["claude", "plugin", "list", "--json"], ["pi", "list"]]);
@@ -42,7 +42,7 @@ test("status: not connected, a refused token, another broker in SW_URL and a pen
   const h = new Harness();
   const none = await h.run(["status"]);
   assert.equal(none.code, 1);
-  assert.match(none.out, /^Not connected\. Run: npx -y @sessionweave\/setup login\n/);
+  assert.match(none.out, /^Not connected\. Run: cd ~ && npx -y @sessionweave\/setup login\n/);
 
   const t = b.addToken("ada");
   t.revoked = true;
@@ -59,7 +59,7 @@ test("status: not connected, a refused token, another broker in SW_URL and a pen
   delete h.env.SW_URL;
 
   await h.run(["login", "--broker", b.url]);
-  assert.match((await h.run(["status"])).out, /Pending login: waiting for approval, https:\/\/cockpit\.example\.com\/connect#code=/);
+  assert.match((await h.run(["status"])).out, /Pending login: waiting for approval\n  Broker: [^\n]+\n  https:\/\/cockpit\.example\.com\/connect#code=/);
   b.approve("ada");
   await h.run(["login", "--wait"]);
   assert.match((await h.run(["status"])).out, /Pending login: approved for "ada", not confirmed\n/);

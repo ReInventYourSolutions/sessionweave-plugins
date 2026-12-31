@@ -10,6 +10,8 @@ npx -y @sessionweave/setup
 
 ## Commands
 
+The commands the tool prints start with `cd ~ && `: run inside a project, `npx` would follow that project's npm settings.
+
 Each step ends quickly, so an agent can run them one at a time and ask you in between.
 
 | Command | What it does |
@@ -25,7 +27,7 @@ Without `--broker`, the broker is `SW_URL`, else the one of the login in progres
 
 ## What the link holds
 
-The broker sends `<page>#code=XXXX-XXXX&broker=<id>`. Only that exact form is accepted: a page address over http or https, without a user name or a query, in characters that a shell leaves alone. Anything else is an answer that is not understood. The command adds `&via=<broker address>`, the address it connects through, and prints "Broker: <address>. The page must show the same address." with the link: approve only if the two agree. The link holds `&`, so no command ever contains it.
+The broker sends `<page>#code=XXXX-XXXX&broker=<id>`. Only that exact form is accepted: a page address over http or https, without a user name or a query, in characters that a shell leaves alone. Anything else is an answer that is not understood. The command adds `&via=<broker address>`, the address it connects through, and prints "Broker: <address>. Show the user both lines. The page must show exactly this broker address; if not, deny." before the link. An agent shows the user both; approve only if the page shows exactly that address. The link holds `&`, so no command ever contains it.
 
 Text from a broker is not passed on as if the command said it: an error it does not know is shown as its code only, a message without a code is quoted after "The broker says:", and account names are quoted.
 

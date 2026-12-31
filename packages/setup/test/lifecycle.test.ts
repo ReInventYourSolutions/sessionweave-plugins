@@ -9,7 +9,7 @@ import { writePending } from "../src/pending.ts";
 import { broker, Harness } from "./harness.ts";
 
 type Fake = Awaited<ReturnType<typeof broker>>;
-const NPX = "npx -y @sessionweave/setup";
+const NPX = "cd ~ && npx -y @sessionweave/setup";
 const TOKEN_ROUTE = "POST /v1/device-logins/token";
 const STOP_AT = new URL("./stop-at.mjs", import.meta.url).href;
 const FAST = new URL("./fast-timers.mjs", import.meta.url).href;
@@ -284,7 +284,7 @@ test("another broker named by --broker or SW_URL drops or revokes the old reques
     };
     await waiting(one, h);
     const dropped = await go();
-    assert.ok(dropped.out.startsWith(`The request waiting for "${one.url}" was dropped.\nOpen this link`), dropped.out);
+    assert.ok(dropped.out.startsWith(`The request waiting for "${one.url}" was dropped.\nBroker: ${two.url}. `), dropped.out);
 
     h.env.SW_URL = undefined;
     await h.run(["login", "--broker", one.url]);
@@ -682,7 +682,7 @@ test("R3-1 login --broker NEW gives up on a token behind a foreign 401 and goes 
   const r = await h.run(["login", "--broker", next.url]);
   assert.equal(r.code, 0, r.err);
   assert.ok(r.err.includes(stillWorks(b.url)), r.err);
-  assert.match(r.out, /^Open this link/);
+  assert.match(r.out, /^Broker: [^\n]+\nOpen this link/);
   assert.equal(h.pending().broker_url, next.url);
 });
 

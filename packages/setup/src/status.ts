@@ -14,9 +14,10 @@ export async function status(io: Io): Promise<number> {
   if (pending?.state === "collected" && pending.token === readSaved(io.home).token) pending = null;
   if (!pending) say(io, "Pending login: none");
   else if (pending.state === "collected") say(io, `Pending login: approved for ${quoted(pending.account_name, 64)}, not confirmed`);
+  else if (!pending.verification_url) say(io, `Pending login: waiting for approval, code ${clean(pending.user_code)}`);
   else {
-    say(io, `Pending login: waiting for approval, ${clean(pending.verification_url ?? `code ${pending.user_code}`, 4000)}`);
-    if (pending.verification_url) say(io, `  ${brokerLine(pageAddress(pending.broker_url))}`);
+    say(io, "Pending login: waiting for approval", `  ${brokerLine(pageAddress(pending.broker_url))}`,
+      `  ${clean(pending.verification_url, 4000)}`);
   }
 
   let found = 0;
