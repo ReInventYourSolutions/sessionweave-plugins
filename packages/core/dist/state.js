@@ -70,6 +70,14 @@ export function saveConfig(cfg, opts) {
     ensureDir(root, root);
     writeSecret(configPath(opts), JSON.stringify({ broker_url: cfg.broker_url, account_token: cfg.account_token }, null, 2));
 }
+/** `~/.sessionweave/remote/<name>`: mode 0600, written whole or not at all. */
+export function writePrivateFile(name, data, opts) {
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || /^\.\.?$/.test(name))
+        throw new Error(`invalid file name: ${JSON.stringify(name)}`);
+    const root = remoteDir(opts);
+    ensureDir(root, root);
+    writeSecret(join(root, name), data);
+}
 const DEFAULT_PORTS = { "http:": "80", "https:": "443" };
 // An address that can be repeated in a command: no credentials, query or shell characters.
 const PLAIN_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/[\]-]+$/i;

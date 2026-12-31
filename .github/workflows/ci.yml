@@ -24,3 +24,11 @@ jobs:
         run: git diff --exit-code -- packages/core/dist
       - name: pi install from a git checkout works (production install, no build tools)
         run: npm run check:git-install
+      - run: npm run build --workspace @sessionweave/setup
+      - name: the packed setup command runs
+        run: |
+          out="$(mktemp -d)"
+          npm pack --workspace @sessionweave/setup --pack-destination "$out"
+          tar -xzf "$out"/sessionweave-setup-*.tgz -C "$out"
+          ln -s "$PWD/node_modules" "$out/node_modules"
+          node "$out/package/dist/cli.js" --help

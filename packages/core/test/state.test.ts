@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { mkdtempSync, statSync, writeFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { clearState, loadState, saveState, loadConfig, saveConfig, sameBroker, ConfigError } from "../src/state.ts";
+import { clearState, loadState, saveState, loadConfig, saveConfig, sameBroker, writePrivateFile, ConfigError } from "../src/state.ts";
 
 const mode = (p: string) => statSync(p).mode & 0o777;
 const home = () => mkdtempSync(join(tmpdir(), "swp-"));
@@ -240,4 +240,20 @@ test("a saved token that is not printable ASCII without spaces is refused", () =
     const m = messageOf(h, {});
     assert.equal(m, NOT_SET_UP + ".");
   }
+});
+
+test("writePrivateFile writes 0600 in a 0700 directory, replaces atomically and leaves no temporary file", () => {
+  const home = mkdtempSync(join(tmpdir(), "sw-private-"));
+  writePrivateFile("pending-login.json", "one", { home });
+  writePrivateFile("pending-login.json", new TextEncoder().encode("two\n"), { home });
+  const dir = join(home, ".sessionweave", "remote");
+  assert.equal(readFileSync(join(dir, "pending-login.json"), "utf8"), "two\n");
+  assert.equal(statSync(join(dir, "pending-login.json")).mode & 0o777, 0o600);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(dir), ["pending-login.json"]);
+});
+
+test("writePrivateFile takes a plain file name only", () => {
+  const home = mkdtempSync(join(tmpdir(), "sw-private-"));
+  for (const bad of ["../x", "a/b", "", "..", "."]) assert.throws(() => writePrivateFile(bad, "x", { home }));
 });

@@ -1,0 +1,32 @@
+# @sessionweave/setup
+
+Connects this machine to a [SessionWeave](https://github.com/ReInventYourSolutions/sessionweave-broker) broker and installs the plugin of your coding agent (Claude Code, opencode or pi). Needs Node 22 or later.
+
+In a terminal, this goes through every step with questions:
+
+```
+npx -y @sessionweave/setup
+```
+
+## Commands
+
+Each step ends quickly, so an agent can run them one at a time and ask you in between.
+
+| Command | What it does |
+|---|---|
+| `login [--broker URL] [--name NAME] [--replace]` | Asks the broker to connect this machine. Prints a link to approve in the browser, or a code for the broker's administrator. |
+| `login --wait [--timeout SECONDS]` | Waits for the approval (default 90, 5 to 600) and shows which account approved. |
+| `login --confirm` / `login --reject` | Saves the approved token, or revokes it. Nothing is saved before `--confirm`. |
+| `login --token-stdin [--broker URL] [--replace]` | Saves a token you already have, read from standard input. A Cockpit token is refused. |
+| `plugin <claude\|opencode\|pi> [--yes]` | Shows the install commands; with `--yes` runs them. |
+| `status` | Broker, account, token check, pending login and plugins. |
+
+Without `--broker`, the broker is `SW_URL`, else the saved one, else `https://broker.sessionweave.com`. An approved token that is not confirmed within 15 minutes is revoked by the next `login`.
+
+Exit codes: 0 done, 1 failed, 2 wrong usage, 3 an answer from you is needed, 4 still waiting for the approval.
+
+## What it writes
+
+`~/.sessionweave/remote/config.json` holds the broker address and the token; while a login is in progress `pending-login.json` is next to it. Both are readable by you only. The command never prints a token. The saved token is used only for the broker saved with it; `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file.
+
+License: Apache-2.0.

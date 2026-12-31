@@ -6,12 +6,17 @@ Plugins that connect a running agent conversation (Claude Code, opencode or pi) 
 
 ## Quick start
 
-1. **Install the plugin** for your runtime (commands in the table below). Needs Node 22 or later.
-2. **In the Cockpit** open *Remote sessions → Connect an agent*, pick the runtime and paste the line it gives you in a terminal **on the machine where the agent runs**. The line contains a secret token and saves it in `~/.sessionweave/remote/config.json` (readable by you only). You do this once per machine.
-3. **Start or resume the agent.** Claude Code needs a flag at every launch (see the table).
-4. **Run the command in the agent.** The answer shows the session's ID (`@rs-…`). Open *Cockpit → Remote sessions* and the session is there.
+Ask your agent to "install SessionWeave", or run this in a terminal **on the machine where the agent runs** (Node 22 or later):
 
-If you run the command before step 2 it says the machine is not set up; paste the line and run the command again, no restart needed.
+```
+npx -y @sessionweave/setup
+```
+
+It connects the machine to a broker (you approve it in the browser, or with a token its administrator gives you), saves the token in `~/.sessionweave/remote/config.json` (readable by you only) and, after your yes, installs the plugin of your runtime. You do this once per machine. The single commands, for agents and scripts, are in [packages/setup](packages/setup/README.md).
+
+Then **start or resume the agent** (Claude Code needs a flag at every launch, see the table) and **run the command in the agent**. The answer shows the session's ID (`@rs-…`). Open *Cockpit → Remote sessions* and the session is there.
+
+By hand, without the setup command: install the plugin with the commands in the table below, then in the Cockpit open *Remote sessions → Connect an agent*, pick the runtime and paste the line it gives you in a terminal on the agent's machine (it contains a secret token). If you run the command in the agent before that, it says the machine is not set up; paste the line and run the command again, no restart needed.
 
 ## What has been seen working
 

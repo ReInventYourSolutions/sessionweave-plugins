@@ -26,6 +26,8 @@ export declare function clearState(runtime: string, conversationId: string, opts
 export declare function configPath(opts?: StateOptions): string;
 /** Written by the skill setup: `{broker_url, account_token}`, mode 0600. */
 export declare function saveConfig(cfg: ConfigFile, opts?: StateOptions): void;
+/** `~/.sessionweave/remote/<name>`: mode 0600, written whole or not at all. */
+export declare function writePrivateFile(name: string, data: string | Uint8Array, opts?: StateOptions): void;
 /**
  * Whether two URLs name the same broker: same scheme, host (any case), effective port and path, ignoring trailing `/`
  * and then one trailing `/mcp`. False when either is not an http(s) URL.
