@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First version: connect a machine to a broker by approving a link, save a token you already have, install the agent's plugin, and show what is set up.
+
+Against a broker or a link that means harm:
+
+- A login link is accepted only in the exact form `<page>#code=XXXX-XXXX&broker=<id>`, with nothing in the page address that a shell would act on. A code is accepted only in its own alphabet.
+- The link carries `via=<broker address>`, the address setup connects through, and the same address is printed with it: the approval page shows it for comparison.
+- Text from the broker is not printed as part of the command's own sentences: unknown error codes are shown alone, a message without a code is quoted after "The broker says:", and account names are quoted.

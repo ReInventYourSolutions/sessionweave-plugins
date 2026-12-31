@@ -1,11 +1,11 @@
 // What is set up on this machine.
 import { ConfigError, loadConfig, type Config } from "@sessionweave/remote-core";
-import { Broker } from "./api.ts";
-import { clean, findProgram, say, type Io } from "./io.ts";
+import { Broker, pageAddress } from "./api.ts";
+import { clean, findProgram, quoted, say, type Io } from "./io.ts";
 import { brokerUrl, describe, loginCommand, refused } from "./login.ts";
 import { readPending, readSaved } from "./pending.ts";
 import { isInstalled, RUNTIMES } from "./plugin.ts";
-import { SETUP, stillMissing, type Runtime } from "./texts.ts";
+import { brokerLine, SETUP, stillMissing, type Runtime } from "./texts.ts";
 
 export async function status(io: Io): Promise<number> {
   const works = await connection(io);
@@ -13,8 +13,11 @@ export async function status(io: Io): Promise<number> {
   let pending = readPending(io.home);
   if (pending?.state === "collected" && pending.token === readSaved(io.home).token) pending = null;
   if (!pending) say(io, "Pending login: none");
-  else if (pending.state === "collected") say(io, `Pending login: approved for ${clean(pending.account_name, 64)}, not confirmed`);
-  else say(io, `Pending login: waiting for approval, ${clean(pending.verification_url ?? `code ${pending.user_code}`, 2000)}`);
+  else if (pending.state === "collected") say(io, `Pending login: approved for ${quoted(pending.account_name, 64)}, not confirmed`);
+  else {
+    say(io, `Pending login: waiting for approval, ${clean(pending.verification_url ?? `code ${pending.user_code}`, 4000)}`);
+    if (pending.verification_url) say(io, `  ${brokerLine(pageAddress(pending.broker_url))}`);
+  }
 
   let found = 0;
   for (const runtime of Object.keys(RUNTIMES) as Runtime[]) {
@@ -44,7 +47,7 @@ async function connection(io: Io): Promise<boolean> {
     const broker = new Broker(io, config.brokerUrl);
     say(io, `Broker: ${broker.base}`);
     const me = await broker.me(config.accountToken);
-    say(io, `Account: ${me.name}`, `Token: works (${source})`);
+    say(io, `Account: ${quoted(me.name, 64)}`, `Token: works (${source})`);
     return true;
   } catch (e) {
     say(io, refused(e) ? `Token: refused by the broker (${source})` : `Token: could not be checked (${source}). ${describe(e)}`);

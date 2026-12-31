@@ -13,7 +13,7 @@ test("status: connected from the file, with the runtimes found on the PATH", asy
   assert.equal(r.code, 0);
   assert.equal(r.out, [
     `Broker: ${b.url}`,
-    "Account: ada",
+    'Account: "ada"',
     "Token: works (from the saved file)",
     "Pending login: none",
     "claude: plugin installed",
@@ -62,5 +62,5 @@ test("status: not connected, a refused token, another broker in SW_URL and a pen
   assert.match((await h.run(["status"])).out, /Pending login: waiting for approval, https:\/\/cockpit\.example\.com\/connect#code=/);
   b.approve("ada");
   await h.run(["login", "--wait"]);
-  assert.match((await h.run(["status"])).out, /Pending login: approved for ada, not confirmed\n/);
+  assert.match((await h.run(["status"])).out, /Pending login: approved for "ada", not confirmed\n/);
 });

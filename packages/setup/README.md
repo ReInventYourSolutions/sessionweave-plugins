@@ -23,6 +23,12 @@ Each step ends quickly, so an agent can run them one at a time and ask you in be
 
 Without `--broker`, the broker is `SW_URL`, else the one of the login in progress, else the saved one, else `https://broker.sessionweave.com`. A token you give with `--token-stdin` never takes its destination from the login in progress: it goes to `--broker`, else `SW_URL`, else the saved broker, else the public one; if a login is in progress for another broker and none is named, nothing is read and the command asks you to name one. An approved token that is not confirmed is revoked by the next `login` after 15 minutes, or by a `login` for another broker. A `remote_owner` (Cockpit) token is never saved.
 
+## What the link holds
+
+The broker sends `<page>#code=XXXX-XXXX&broker=<id>`. Only that exact form is accepted: a page address over http or https, without a user name or a query, in characters that a shell leaves alone. Anything else is an answer that is not understood. The command adds `&via=<broker address>`, the address it connects through, and prints "Broker: <address>. The page must show the same address." with the link: approve only if the two agree. The link holds `&`, so no command ever contains it.
+
+Text from a broker is not passed on as if the command said it: an error it does not know is shown as its code only, a message without a code is quoted after "The broker says:", and account names are quoted.
+
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 an answer from you is needed, 4 still waiting for the approval.
 
 ## What it writes

@@ -2,8 +2,8 @@
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { configPath, loadConfig, sameBroker, saveConfig, writePrivateFile } from "@sessionweave/remote-core";
-import { Broker, BrokerError, brokerAddress, forCommand, isTransient, NetworkError, type Me } from "./api.ts";
-import { clean, complain, say, type Io } from "./io.ts";
+import { Broker, BrokerError, brokerAddress, forCommand, isTransient, NetworkError, pageAddress, type Me } from "./api.ts";
+import { clean, complain, quoted, say, type Io } from "./io.ts";
 import { withLock } from "./lock.ts";
 import {
   currentPending, deletePending, readPending, readSaved, samePending, writePending, type Collected, type Pending, type Waiting,
@@ -15,6 +15,13 @@ import {
 export const DEFAULT_WAIT_SECONDS = 90;
 const UNCONFIRMED_MS = 15 * 60_000;
 const TOKEN_RE = /^swa_[A-Za-z0-9_-]{16,256}$/;
+const USER_CODE = "[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}";
+const USER_CODE_RE = new RegExp(`^${USER_CODE}$`);
+// `<login_url>#code=XXXX-XXXX&broker=<id>` and nothing else. The login_url is http(s), without user name or query, in
+// characters that a shell leaves alone unquoted.
+const LINK_RE = new RegExp(
+  `^https?://[A-Za-z0-9._-]+(:\\d+)?(/[A-Za-z0-9._~:/%+,=@-]*)?#code=${USER_CODE}&broker=[A-Za-z0-9_-]+$`);
+const MAX_LINK = 1000;
 
 /**
  * The exit code, and what is needed to go on: the terminal asks for it. `broker` is the one this run resolved and
@@ -150,7 +157,7 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
   if (!opts.replace) {
     const account = await connectedAs(io, broker);
     if (account !== null) {
-      say(io, `Already connected to ${broker.base} as ${account}.`);
+      say(io, `Already connected to ${broker.base} as ${quoted(account, 64)}.`);
       return DONE;
     }
     const old = otherSaved(io, broker.base);
@@ -191,22 +198,24 @@ function asWaiting(io: Io, base: string, a: any): Waiting {
   const link = a.verification_url ?? null;
   const code = a.user_code ?? null;
   const good = typeof a.device_code === "string" && /^[!-~]+$/.test(a.device_code) &&
-    // Characters of a URL only: the link is shown to a user, and may be handed to a shell.
-    (link === null || (typeof link === "string" && /^https?:\/\/[A-Za-z0-9._~:/?#[\]@!&*+,=%-]+$/.test(link))) &&
-    (code === null || (typeof code === "string" && /^[A-Z-]{4,16}$/.test(code))) &&
+    // The link is shown to a user, and may be handed to a shell.
+    (link === null || (typeof link === "string" && link.length <= MAX_LINK && LINK_RE.test(link))) &&
+    (code === null || (typeof code === "string" && USER_CODE_RE.test(code))) &&
     (a.status === "approved" || (a.status === "pending" && (link !== null || code !== null)));
   if (!good) throw new NetworkError(`${base} sent an answer that this version does not understand.`);
   const seconds = Number(a.expires_in) || 0;
   return {
     broker_url: base, state: "waiting", device_code: a.device_code, user_code: code,
-    verification_url: link, expires_at_ms: io.now() + seconds * 1000,
+    // Added here: the address reaches the user's browser without passing through the broker.
+    verification_url: link === null ? null : `${link}&via=${encodeURIComponent(pageAddress(base))}`,
+    expires_at_ms: io.now() + seconds * 1000,
   };
 }
 
 function showRequest(io: Io, p: Waiting): Outcome {
   const minutes = Math.max(1, Math.ceil((p.expires_at_ms - io.now()) / 60_000));
   say(io, ...(p.verification_url
-    ? linkLines(clean(p.verification_url, 2000), minutes)
+    ? linkLines(clean(p.verification_url, 4000), pageAddress(p.broker_url), minutes)
     : codeLines(clean(p.user_code), tokenCommand(io, p.broker_url))));
   return { code: 0, need: "waiting", broker: p.broker_url };
 }
@@ -244,7 +253,9 @@ async function resume(io: Io, p: Waiting): Promise<Outcome | null> {
 export function describe(e: unknown, again = `${SETUP} login`): string {
   if (e instanceof BrokerError) {
     if (e.status === 401 && !e.code) return "The answer (HTTP 401) did not come from the broker.";
-    return e.code ? brokerErrorText(e.code, clean(e.message), again) : `The broker answered with an error: ${clean(e.message)}`;
+    if (e.code) return brokerErrorText(e.code, e.status, again);
+    const status = `The broker answered with an error: HTTP ${e.status}`;
+    return e.message ? `${status}. The broker says: ${quoted(e.message)}` : status;
   }
   return clean((e as Error).message, 400);
 }
@@ -308,7 +319,7 @@ async function askToConfirm(io: Io, p: Collected): Promise<Outcome> {
 
 /** This token is already the saved one: a `--confirm` was stopped before it could say so. */
 function alreadyInUse(io: Io, p: Collected): Outcome {
-  say(io, `Connected to ${clean(p.broker_url)} as ${clean(p.account_name, 64)}.`,
+  say(io, `Connected to ${clean(p.broker_url)} as ${quoted(p.account_name, 64)}.`,
     "An earlier token of this machine may still be listed in the Cockpit under My broker tokens.");
   return DONE;
 }
@@ -411,7 +422,7 @@ async function save(io: Io, base: string, token: string, collected: boolean): Pr
     else if (elsewhere) say(io, revokedToken(elsewhere));
     if (revoked !== "foreign") drop(io, unused);
   }
-  say(io, `Connected to ${base} as ${me.name}.`);
+  say(io, `Connected to ${base} as ${quoted(me.name, 64)}.`);
   if (io.env.SW_URL || io.env.SW_ACCOUNT_TOKEN) say(io, "Note: SW_URL / SW_ACCOUNT_TOKEN in the environment override the saved file.");
   return DONE;
 }

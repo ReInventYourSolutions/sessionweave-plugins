@@ -35,6 +35,11 @@ export function clean(value: unknown, max = 200): string {
   return String(value ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").trim().slice(0, max);
 }
 
+/** Such text as one quoted value, which it cannot leave. */
+export function quoted(value: unknown, max = 200): string {
+  return `"${clean(value, max).replaceAll('"', "")}"`;
+}
+
 /** The absolute path of a program, looked up in this PATH only. Relative entries are skipped. */
 export function findProgram(io: Io, name: string): string | null {
   for (const dir of (io.env.PATH ?? "").split(delimiter)) {

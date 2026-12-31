@@ -16,7 +16,8 @@ test("the whole link path: login, approval, wait, confirm", async () => {
   assert.equal(first.code, 0);
   assert.equal(first.out, [
     "Open this link to connect this machine:",
-    "  https://cockpit.example.com/connect#code=BCDF-GHJK&broker=brk_0123456789abcdef",
+    `  https://cockpit.example.com/connect#code=BCDF-GHJK&broker=brk_0123456789abcdef&via=${encodeURIComponent(b.url)}`,
+    `Broker: ${b.url}. The page must show the same address.`,
     `It works on any device for 15 minutes. After approving, run: ${NPX} login --wait`,
     "Not connected yet: show this link to the user.",
     "",
@@ -49,7 +50,7 @@ test("the whole link path: login, approval, wait, confirm", async () => {
 
   const confirmed = await h.run(["login", "--confirm"]);
   assert.equal(confirmed.code, 0);
-  assert.equal(confirmed.out, `Connected to ${b.url} as ada.\n`);
+  assert.equal(confirmed.out, `Connected to ${b.url} as "ada".\n`);
   assert.deepEqual(h.config(), { broker_url: b.url, account_token: b.tokens[0]!.token });
   assert.equal(await mode(h.configFile()), 0o600);
   assert.deepEqual(h.files(), ["config.json"]);
@@ -57,7 +58,7 @@ test("the whole link path: login, approval, wait, confirm", async () => {
 
   const again = await h.run(["login"]);
   assert.equal(again.code, 0);
-  assert.equal(again.out, `Already connected to ${b.url} as ada.\n`);
+  assert.equal(again.out, `Already connected to ${b.url} as "ada".\n`);
   assert.equal(b.count("POST /v1/device-logins"), 1);
 });
 
@@ -320,7 +321,7 @@ test("replacing the same account's token: /v1/me with the new one, then the conf
   };
   const r = await h.run(["login", "--confirm"]);
   assert.equal(r.code, 0);
-  assert.equal(r.out, `Connected to ${b.url} as ada.\n`);
+  assert.equal(r.out, `Connected to ${b.url} as "ada".\n`);
   assert.equal(events[0], "GET /v1/me new config=old");
   assert.equal(events.at(-1), `DELETE /v1/me/tokens/${old.token_id} new config=new`);
   assert.equal(old.revoked, true);
@@ -338,7 +339,7 @@ test("replacing with another account does not revoke the old token", async () =>
   assert.doesNotMatch(waited.out, /Confirming replaces/);
   const r = await h.run(["login", "--confirm"]);
   assert.equal(r.code, 0);
-  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${b.url} as lin.\n`);
+  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${b.url} as "lin".\n`);
   assert.deepEqual(b.deletes(), []);
 });
 
@@ -374,7 +375,7 @@ test("replacing another broker's token needs --replace, and never sends it there
   assert.equal(h.pending().state, "collected");
   const r = await h.run(["login", "--confirm", "--replace"]);
   assert.equal(r.code, 0);
-  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as ada.\n`);
+  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as "ada".\n`);
   assert.equal(one.calls.length, 0);
   assert.ok(two.calls.every((c) => c.token !== old.token), "the saved token went to another broker");
 });
@@ -428,13 +429,13 @@ test("a failed revoke of the old token is said; an old token that is already dea
   b.fail(`DELETE /v1/me/tokens/${old.token_id}`, 403, "permission_forbidden");
   const r = await h.run(["login", "--confirm"]);
   assert.equal(r.code, 0);
-  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${b.url} as ada.\n`);
+  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${b.url} as "ada".\n`);
 
   old.revoked = true;
   h.save(b.url, old.token);
   await collected(b, h);
   const dead = await h.run(["login", "--confirm"]);
-  assert.equal(dead.out, `Connected to ${b.url} as ada.\n`);
+  assert.equal(dead.out, `Connected to ${b.url} as "ada".\n`);
 });
 
 test("confirm says when the environment overrides the saved file", async () => {
@@ -443,7 +444,7 @@ test("confirm says when the environment overrides the saved file", async () => {
   await collected(b, h);
   h.env.SW_URL = b.url;
   const r = await h.run(["login", "--confirm"]);
-  assert.equal(r.out, `Connected to ${b.url} as ada.\nNote: SW_URL / SW_ACCOUNT_TOKEN in the environment override the saved file.\n`);
+  assert.equal(r.out, `Connected to ${b.url} as "ada".\nNote: SW_URL / SW_ACCOUNT_TOKEN in the environment override the saved file.\n`);
 });
 
 test("the broker is --broker, else SW_URL, else the saved one; SW_ACCOUNT_TOKEN goes to SW_URL", async () => {
@@ -452,12 +453,12 @@ test("the broker is --broker, else SW_URL, else the saved one; SW_ACCOUNT_TOKEN 
   const h = new Harness();
   const old = saved.addToken("ada");
   h.save(saved.url, old.token);
-  assert.equal((await h.run(["login"])).out, `Already connected to ${saved.url} as ada.\n`);
+  assert.equal((await h.run(["login"])).out, `Already connected to ${saved.url} as "ada".\n`);
 
   const envToken = env.addToken("lin");
   h.env.SW_URL = env.url;
   h.env.SW_ACCOUNT_TOKEN = envToken.token;
-  assert.equal((await h.run(["login"])).out, `Already connected to ${env.url} as lin.\n`);
+  assert.equal((await h.run(["login"])).out, `Already connected to ${env.url} as "lin".\n`);
   assert.ok(env.calls.every((c) => c.token !== old.token));
 });
 
@@ -587,7 +588,7 @@ test("--token-stdin saves an ordinary token and drops a pending request", async 
   const t = b.addToken("ada");
   const r = await h.run(["login", "--broker", b.url, "--token-stdin"], { stdin: `${t.token}\n` });
   assert.equal(r.code, 0);
-  assert.equal(r.out, `Connected to ${b.url} as ada.\n`);
+  assert.equal(r.out, `Connected to ${b.url} as "ada".\n`);
   assert.deepEqual(h.config(), { broker_url: b.url, account_token: t.token });
   assert.equal(await mode(h.configFile()), 0o600);
   assert.deepEqual(h.files(), ["config.json"]);
@@ -648,7 +649,7 @@ test("--token-stdin needs --replace to move to another broker", async () => {
   assert.equal(two.calls.length, 0);
   const r = await h.run(["login", "--broker", two.url, "--token-stdin", "--replace"], { stdin: t.token });
   assert.equal(r.code, 0);
-  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as ada.\n`);
+  assert.equal(r.out, `${OLD_STILL_WORKS}Connected to ${two.url} as "ada".\n`);
   assert.equal(one.calls.length, 0);
 });
 
@@ -746,20 +747,6 @@ test("in a terminal, a remote_owner token is not saved either", async () => {
   assert.deepEqual(h.files(), []);
 });
 
-
-test("the link is accepted only with URL-safe characters", async () => {
-  for (const bad of ['"', "'", "`", "$", "(", ")", ";", " ", "\n", "\u0007", "<", "|", "\\"]) {
-    const b = await broker();
-    const h = new Harness();
-    b.override("POST /v1/device-logins", 201, {
-      device_code: "swd_x", user_code: "BCDF-GHJK", verification_url: `https://c.example/connect#a=${bad}b`,
-      expires_in: 900, interval: 5, status: "pending",
-    });
-    const r = await h.run(["login", "--broker", b.url]);
-    assert.equal(r.code, 1, JSON.stringify(bad));
-    assert.equal(h.pending(), null);
-  }
-});
 
 test("the account name is quoted and cannot break out of its quotes", async () => {
   const b = await broker();

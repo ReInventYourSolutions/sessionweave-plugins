@@ -42,6 +42,12 @@ export function brokerAddress(url: string): string {
   return url.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1");
 }
 
+/** The address as the approval page compares it: origin and path, without a trailing slash. */
+export function pageAddress(base: string): string {
+  const u = new URL(base);
+  return (u.origin + u.pathname).replace(/\/+$/, "");
+}
+
 export function forCommand(url: string): string {
   return PLAIN_URL_RE.test(url) ? url : "<broker URL>";
 }
@@ -118,8 +124,9 @@ export class Broker {
     let answer: any = null;
     try { answer = JSON.parse(text); } catch { /* not JSON */ }
     if (!ok) {
-      const code = typeof answer?.error?.code === "string" ? clean(answer.error.code, 64) : "";
-      throw new BrokerError(status, code, clean(answer?.error?.message) || `HTTP ${status}`);
+      // Longer than a code can be, so that one cut to size is not taken for a code.
+      const code = typeof answer?.error?.code === "string" ? clean(answer.error.code) : "";
+      throw new BrokerError(status, code, clean(answer?.error?.message));
     }
     if (status !== 204 && (answer === null || typeof answer !== "object")) {
       throw new NetworkError(`${this.base} did not answer like a SessionWeave broker.`);

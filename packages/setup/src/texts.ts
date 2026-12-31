@@ -42,9 +42,14 @@ export function stillMissing(runtime: Runtime | "other", channelsVerified = CHAN
   }
 }
 
-export const linkLines = (url: string, minutes: number): string[] => [
+/** Printed with the link: the page shows the address the link carries, for the user to compare. */
+export const brokerLine = (address: string): string => `Broker: ${address}. The page must show the same address.`;
+
+/** The link holds "&": it is never part of a command. */
+export const linkLines = (url: string, address: string, minutes: number): string[] => [
   "Open this link to connect this machine:",
   `  ${url}`,
+  brokerLine(address),
   `It works on any device for ${minutes} ${minutes === 1 ? "minute" : "minutes"}. After approving, run: ${SETUP} login --wait`,
   "Not connected yet: show this link to the user.",
 ];
@@ -73,8 +78,8 @@ export const revokedToken = (broker: string): string => `The token approved on "
 
 export const OLD_TOKEN_WORKS = "The old token still works. Revoke it in the Cockpit under My broker tokens.";
 
-/** One line for an error the broker answered with. `message` is already cleaned; `again` starts a new login. */
-export function brokerErrorText(code: string, message: string, again: string): string {
+/** One line for an error the broker answered with; `again` starts a new login. Nothing the broker wrote is repeated. */
+export function brokerErrorText(code: string, status: number, again: string): string {
   const texts: Record<string, string> = {
     account_token_limit: `The account already has the maximum number of tokens. Revoke one in the Cockpit under My broker tokens, then run: ${again}`,
     account_not_active: "The account is not active: the broker's administrator has to activate it.",
@@ -84,5 +89,7 @@ export function brokerErrorText(code: string, message: string, again: string): s
     device_login_limit: "Too many open login requests from this address. Try again later.",
     rate_limited: "Too many requests to the broker. Wait a few minutes and try again.",
   };
-  return Object.hasOwn(texts, code) ? texts[code]! : `The broker refused the request: ${message} (${code})`;
+  if (Object.hasOwn(texts, code)) return texts[code]!;
+  // An unknown code is printed only when it looks like one.
+  return `The broker refused the request (${/^[a-z0-9_]{1,64}$/.test(code) ? code : `HTTP ${status}`}).`;
 }
