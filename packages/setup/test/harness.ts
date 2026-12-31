@@ -31,6 +31,7 @@ export class Harness {
   log = join(this.bin, "calls.log");
   env: Record<string, string | undefined> = { PATH: this.bin, CALLS: this.log };
   clock = 1_000_000;
+  hostname = "test-host";
   onSleep: () => void = () => {};
   /** Called with everything written, as it is written: to change things between a question and its answer. */
   onWrite: (text: string) => void = () => {};
@@ -68,7 +69,7 @@ export class Harness {
     const entry = new URL("../src/cli.ts", import.meta.url).pathname;
     const flags = ["--experimental-strip-types", "--no-warnings", ...(preload ? ["--import", preload] : [])];
     const child = spawn(process.execPath, [...flags, entry, ...argv], {
-      env: { HOME: this.home, PATH: this.bin, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 60_000,
+      env: { HOME: this.home, PATH: this.bin, ...env }, stdio: ["ignore", "pipe", "pipe"], timeout: 20_000, killSignal: "SIGKILL",
     });
     let out = "";
     let err = "";
@@ -87,7 +88,7 @@ export class Harness {
       env: this.env,
       home: this.home,
       platform: opts.platform ?? "linux",
-      hostname: "test-host",
+      hostname: this.hostname,
       stdin: (this.stdin = Readable.from(opts.stdin === undefined ? [] : [Buffer.from(opts.stdin)])),
       stdout: { write: (s: string | Uint8Array) => { out += String(s); this.onWrite(String(s)); return true; } },
       stderr: { write: (s: string | Uint8Array) => { err += String(s); this.onWrite(String(s)); return true; } },

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { writePending } from "../src/pending.ts";
 import { broker, Harness } from "./harness.ts";
@@ -11,6 +12,7 @@ type Fake = Awaited<ReturnType<typeof broker>>;
 const NPX = "npx -y @sessionweave/setup";
 const TOKEN_ROUTE = "POST /v1/device-logins/token";
 const STOP_AT = new URL("./stop-at.mjs", import.meta.url).href;
+const FAST = new URL("./fast-timers.mjs", import.meta.url).href;
 
 async function waiting(b: Fake, h: Harness, extra: string[] = []) {
   return h.run(["login", "--broker", b.url, ...extra]);
@@ -91,8 +93,8 @@ test("a token that cannot be stored because the request changed is revoked, not 
 
 test("a lock left behind never blocks: a dead process, an old lock, a damaged file", async () => {
   for (const content of [
-    JSON.stringify({ pid: 2 ** 22 + 1, at: 1_000_000 }),
-    JSON.stringify({ pid: process.pid, at: 1_000_000 - 600_001 }),
+    JSON.stringify({ pid: 2 ** 22 + 1, host: "test-host", at: 1_000_000 }),
+    JSON.stringify({ pid: process.ppid, host: "test-host", at: 1_000_000 - 600_001 }),
     "",
   ]) {
     const b = await broker();
@@ -112,7 +114,7 @@ test("a lock that another running command holds is waited for, then reported", a
   const h = new Harness();
   await collected(b, h);
   for (const argv of [["login", "--wait"], ["login", "--confirm"], ["login", "--reject"], ["login", "--broker", b.url]]) {
-    writeFileSync(lockFile(h), JSON.stringify({ pid: process.pid, at: h.clock }));
+    writeFileSync(lockFile(h), JSON.stringify({ pid: process.ppid, host: "test-host", at: h.clock }));
     const r = await h.run(argv);
     assert.equal(r.code, 1, argv.join(" "));
     assert.match(r.err, /Another SessionWeave setup command is running/);
@@ -129,6 +131,7 @@ async function replacing() {
   const old = b.addToken("ada");
   const h = new Harness();
   h.clock = Date.now();
+  h.hostname = hostname();
   h.save(b.url, old.token);
   await collected(b, h, "ada", ["--replace"]);
   return { b, h, old, fresh: b.tokens[1]! };
@@ -229,9 +232,13 @@ test("temporary files left by a stopped write are swept", async () => {
   const b = await broker();
   const h = new Harness();
   await waiting(b, h);
-  writeFileSync(join(h.dir(), "pending-login.json.0123456789ab.tmp"), "left");
+  for (const name of ["pending-login.json", "config.json"]) {
+    writeFileSync(join(h.dir(), `${name}.0123456789ab.tmp`), "left");
+    utimesSync(join(h.dir(), `${name}.0123456789ab.tmp`), new Date(0), new Date(0));
+    writeFileSync(join(h.dir(), `${name}.ba9876543210.tmp`), "being written");
+  }
   await h.run(["login", "--wait", "--timeout", "5"]);
-  assert.deepEqual(h.files(), ["pending-login.json"]);
+  assert.deepEqual(h.files(), ["config.json.ba9876543210.tmp", "pending-login.json", "pending-login.json.ba9876543210.tmp"]);
 });
 
 test("an expired request says an unused token may be listed", async () => {
@@ -548,4 +555,131 @@ test("in a terminal, the broker just asked about is carried to the token, withou
   assert.equal(r.code, 0, r.out + r.err);
   assert.equal(h.config().account_token, t.token);
   assert.ok(saved.calls.every((c) => c.token !== t.token));
+});
+
+// ---------- round 2: the lock ----------
+
+test("a lock that cannot be read never spins: it is reported by its path, and taken over once old", async () => {
+  for (const kind of ["mode 000", "dangling link"]) {
+    const b = await broker();
+    const h = new Harness();
+    await waiting(b, h);
+    const plant = () => {
+      if (kind === "mode 000") writeFileSync(lockFile(h), "x", { mode: 0o000 });
+      else fs.symlinkSync(join(h.home, "nowhere"), lockFile(h));
+    };
+    plant();
+    const fresh = await h.cli(["login", "--wait", "--timeout", "5"], {}, FAST);
+    assert.equal(fresh.signal, null, `${kind}: the command did not end`);
+    assert.equal(fresh.code, 1, kind);
+    assert.ok(fresh.err.includes(`delete "${lockFile(h)}"`), fresh.err);
+
+    fs.lutimesSync(lockFile(h), new Date(0), new Date(0));
+    const old = await h.cli(["login", "--wait", "--timeout", "5"], {}, FAST);
+    assert.equal(old.code, 4, `${kind}: ${old.err}`);
+    assert.equal(fs.existsSync(lockFile(h)), false);
+  }
+});
+
+test("a lock is judged by the host that wrote it", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await waiting(b, h);
+  const dead = 2 ** 22 + 1;
+  const with_ = async (lock: object) => {
+    writeFileSync(lockFile(h), JSON.stringify(lock));
+    return (await h.run(["login", "--wait", "--timeout", "5"])).code;
+  };
+  // Another host: its pid says nothing here, only the age does.
+  assert.equal(await with_({ pid: dead, host: "other-host", at: h.clock }), 1);
+  assert.equal(await with_({ pid: dead, host: "other-host", at: h.clock - 600_001 }), 4);
+  // Our own pid, not taken by this process: left by an earlier one that had the same number.
+  assert.equal(await with_({ pid: process.pid, host: "test-host", at: h.clock }), 4);
+  // A clock set back since the lock was written.
+  assert.equal(await with_({ pid: process.ppid, host: "test-host", at: h.clock + 3_600_000 }), 4);
+});
+
+// ---------- round 2: a login does not write over another one ----------
+
+function approvedMeanwhile(b: Fake, h: Harness, route: string) {
+  const t = b.addToken("ada");
+  b.onCall = (c) => {
+    if (`${c.method} ${c.path}` !== route) return;
+    writePending({
+      broker_url: b.url, state: "collected", token: t.token, token_id: t.token_id, account_id: t.account_id,
+      account_name: "ada", collected_at_ms: h.clock,
+    }, h.home);
+  };
+  return t;
+}
+
+test("login does not write its new request over a token collected meanwhile", async () => {
+  const b = await broker();
+  const h = new Harness();
+  const t = approvedMeanwhile(b, h, "POST /v1/device-logins");
+  const r = await h.run(["login", "--broker", b.url]);
+  assert.equal(r.code, 3, r.out + r.err);
+  assert.match(r.out, /^Approved for the account "ada"/);
+  assert.equal(h.pending().token, t.token);
+  assert.equal(t.revoked, false);
+});
+
+test("login does not delete a finished request's file once it holds a collected token", async () => {
+  const b = await broker();
+  const h = new Harness();
+  await waiting(b, h);
+  b.expire();
+  const t = approvedMeanwhile(b, h, TOKEN_ROUTE);
+  const r = await h.run(["login", "--broker", b.url]);
+  assert.equal(r.code, 3, r.out + r.err);
+  assert.equal(h.pending().token, t.token);
+  assert.equal(b.count("POST /v1/device-logins"), 1);
+});
+
+test("login leaves another request that appeared meanwhile and uses it", async () => {
+  const b = await broker();
+  const h = new Harness();
+  b.onCall = (c) => { if (c.path === "/v1/device-logins") pendingFor(b, h); };
+  const r = await h.run(["login", "--broker", b.url]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, new RegExp(`\\n  ${b.url}/c\\n`));
+  assert.equal(h.pending().device_code, "swd_another");
+});
+
+// ---------- round 2: a 401 that is not the broker's ----------
+
+test("a 401 without a broker code neither counts as revoked nor as refused: the file stays", async () => {
+  const notTheBroker = /HTTP 401\) did not come from the broker/;
+  const other = await broker();
+  for (const [argv, route] of [
+    [["login", "--reject"], "DELETE"], [["login", "--broker", "OTHER"], "DELETE"], [["login", "--confirm"], "GET"],
+  ] as const) {
+    const b = await broker();
+    const h = new Harness();
+    await collected(b, h);
+    b.override(route === "GET" ? "GET /v1/me" : `DELETE /v1/me/tokens/${b.tokens[0]!.token_id}`, 401, "<html>sign in</html>");
+    const r = await h.run(argv.map((a) => (a === "OTHER" ? other.url : a)));
+    assert.equal(r.code, 1, argv.join(" ") + r.out);
+    assert.match(r.err, notTheBroker, argv.join(" "));
+    assert.equal(h.pending()?.state, "collected", argv.join(" "));
+    assert.equal(h.pending().token, b.tokens[0]!.token);
+  }
+  assert.equal(other.count("POST /v1/device-logins"), 0);
+});
+
+// ---------- round 2: what a token already in use says ----------
+
+test("a token already in use: confirm mentions an earlier one, reject says how to disconnect", async () => {
+  for (const [flag, code, said] of [
+    ["--confirm", 0, /An earlier token of this machine may still be listed in the Cockpit under My broker tokens\.\n$/],
+    ["--reject", 1, /To disconnect this machine, revoke it in the Cockpit under My broker tokens\.\n$/],
+  ] as const) {
+    const b = await broker();
+    const h = new Harness();
+    await collected(b, h);
+    h.save(b.url, b.tokens[0]!.token);
+    const r = await h.run(["login", flag]);
+    assert.equal(r.code, code);
+    assert.match(r.out + r.err, said);
+  }
 });
