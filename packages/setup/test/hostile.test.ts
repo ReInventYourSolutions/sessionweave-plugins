@@ -163,3 +163,43 @@ test("the account name is always quoted and cannot leave its quotes", async () =
   await third.run(["login", "--wait"]);
   assert.ok((await third.run(["status"])).out.includes(`Pending login: approved for ${name}, not confirmed\n`));
 });
+
+// ---------- the account name the user types ----------
+
+const NAME_RULE = "A name has 1-64 letters, digits, spaces or . _ @ - and starts with a letter or digit.";
+
+test("a --name the broker would refuse is said before any request", async () => {
+  const b = await broker();
+  b.info.login_url = null;
+  for (const name of ["", "   ", "-ada", ".ada", "ada!", "adà", "a/b", "a".repeat(65)]) {
+    const h = new Harness();
+    const r = await h.run(["login", "--broker", b.url, `--name=${name}`]);
+    assert.equal(r.code, 2, JSON.stringify(name));
+    assert.equal(r.err, `This is not an account name. ${NAME_RULE} Nothing was requested.\n`, JSON.stringify(name));
+    assert.equal(h.pending(), null);
+  }
+  assert.equal(b.calls.length, 0);
+});
+
+test("a --name is judged and sent as the broker reads it: trimmed, whitespace runs as one space", async () => {
+  for (const [typed, sent] of [["  Ada \t\n Lovelace ", "Ada Lovelace"], [`a${" ".repeat(70)}b`, "a b"], ["9.x_y@z-w", "9.x_y@z-w"], ["a".repeat(64), "a".repeat(64)]]) {
+    const b = await broker();
+    b.info.login_url = null;
+    const r = await new Harness().run(["login", "--broker", b.url, `--name=${typed}`]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(b.requests[0]!.body.account_name, sent);
+  }
+});
+
+test("invalid_request has a text of ours, with the rule for names when --name was given", async () => {
+  for (const [extra, said] of [
+    [["--name", "ada"], `The broker did not accept the request. ${NAME_RULE}\n`],
+    [[], "The broker did not accept the request: it and this command may be of different versions.\n"],
+  ] as const) {
+    const b = await broker();
+    b.override(START, 400, { error: { code: "invalid_request", message: HOSTILE } });
+    const r = await new Harness().run(["login", "--broker", b.url, ...extra]);
+    assert.equal(r.code, 1);
+    assert.equal(r.err, said);
+  }
+});

@@ -78,6 +78,9 @@ export const revokedToken = (broker: string): string => `The token approved on "
 
 export const OLD_TOKEN_WORKS = "The old token still works. Revoke it in the Cockpit under My broker tokens.";
 
+/** The broker's rule for an account name, in words. */
+export const NAME_RULE = "A name has 1-64 letters, digits, spaces or . _ @ - and starts with a letter or digit.";
+
 /** One line for an error the broker answered with; `again` starts a new login. Nothing the broker wrote is repeated. */
 export function brokerErrorText(code: string, status: number, again: string): string {
   const texts: Record<string, string> = {
@@ -87,6 +90,7 @@ export function brokerErrorText(code: string, status: number, again: string): st
     accounts_unavailable: "The broker cannot use accounts right now. Try again later.",
     device_login_failed: "The broker could not create the token. Try again later.",
     device_login_limit: "Too many open login requests from this address. Try again later.",
+    invalid_request: "The broker did not accept the request: it and this command may be of different versions.",
     rate_limited: "Too many requests to the broker. Wait a few minutes and try again.",
   };
   if (Object.hasOwn(texts, code)) return texts[code]!;

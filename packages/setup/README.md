@@ -31,6 +31,10 @@ Text from a broker is not passed on as if the command said it: an error it does 
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 an answer from you is needed, 4 still waiting for the approval.
 
+## Limits
+
+A Cockpit reached by an IPv6 literal (`https://[::1]/connect`) is not accepted in a login link, because `[` and `]` mean something to a shell: give it a host name.
+
 ## What it writes
 
 `~/.sessionweave/remote/config.json` holds the broker address and the token; while a login is in progress `pending-login.json` is next to it. Commands that change them take turns through `setup.lock`; one left behind by a stopped command is taken over. Both are readable by you only. The command never prints a token. The saved token is used only for the broker saved with it; `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file.

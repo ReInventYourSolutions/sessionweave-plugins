@@ -9,7 +9,8 @@ import {
   currentPending, deletePending, readPending, readSaved, samePending, writePending, type Collected, type Pending, type Waiting,
 } from "./pending.ts";
 import {
-  brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, droppedRequest, linkLines, OLD_TOKEN_WORKS, revokedToken, SETUP,
+  brokerErrorText, codeLines, confirmLines, DEFAULT_BROKER, droppedRequest, linkLines, NAME_RULE, OLD_TOKEN_WORKS,
+  revokedToken, SETUP,
 } from "./texts.ts";
 
 export const DEFAULT_WAIT_SECONDS = 90;
@@ -22,6 +23,8 @@ const USER_CODE_RE = new RegExp(`^${USER_CODE}$`);
 const LINK_RE = new RegExp(
   `^https?://[A-Za-z0-9._-]+(:\\d+)?(/[A-Za-z0-9._~:/%+,=@-]*)?#code=${USER_CODE}&broker=[A-Za-z0-9_-]+$`);
 const MAX_LINK = 1000;
+/** The broker's rule, applied to the name with whitespace runs as one space. */
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/;
 
 /**
  * The exit code, and what is needed to go on: the terminal asks for it. `broker` is the one this run resolved and
@@ -125,8 +128,13 @@ const unrevoked = (url: string): string =>
 export async function login(io: Io, opts: Options): Promise<Outcome> {
   const named = namedBroker(io, opts.broker);
   if (named !== undefined) brokerAddress(named);
+  const name = opts.name?.replace(/\s+/g, " ").trim();
+  if (name !== undefined && !NAME_RE.test(name)) {
+    complain(io, `This is not an account name. ${NAME_RULE} ${NOT_REQUESTED}`);
+    return { code: 2 };
+  }
   if (!canSave(io, NOT_REQUESTED)) return FAILED;
-  const outcome = await withLock(io, () => request(io, opts));
+  const outcome = await withLock(io, () => request(io, { ...opts, name }));
   // Approved at once: the token is collected as --wait does, which takes the lock itself.
   return outcome === "approved" ? wait(io, DEFAULT_WAIT_SECONDS) : outcome;
 }
@@ -175,13 +183,21 @@ async function request(io: Io, opts: Options): Promise<Outcome | "approved"> {
     return { code: 3, need: "name", broker: broker.base };
   }
 
-  const answer = await broker.start({
-    label: io.hostname,
-    hostname: io.hostname,
-    os: io.platform,
-    runtime: io.env.CLAUDECODE ? "claude" : "",
-    ...(opts.name ? { account_name: opts.name } : {}),
-  });
+  let answer: any;
+  try {
+    answer = await broker.start({
+      label: io.hostname,
+      hostname: io.hostname,
+      os: io.platform,
+      runtime: io.env.CLAUDECODE ? "claude" : "",
+      ...(opts.name ? { account_name: opts.name } : {}),
+    });
+  } catch (e) {
+    // The name is the one thing here that the user chose.
+    if (!(opts.name && e instanceof BrokerError && e.code === "invalid_request")) throw e;
+    complain(io, `The broker did not accept the request. ${NAME_RULE}`);
+    return FAILED;
+  }
   const asked = asWaiting(io, broker.base, answer);
   // If one appeared meanwhile, the request just made is left to expire.
   const other = await meanwhile(io, null);
