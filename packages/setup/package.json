@@ -1,0 +1,33 @@
+{
+  "name": "@sessionweave/setup",
+  "version": "0.1.0",
+  "description": "Connect a machine to a SessionWeave broker and install the plugin of its coding agent",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ReInventYourSolutions/sessionweave-plugins.git",
+    "directory": "packages/setup"
+  },
+  "publishConfig": { "access": "public" },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "sessionweave-setup": "./dist/cli.js"
+  },
+  "files": ["dist", "NOTICE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@sessionweave/remote-core": "0.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

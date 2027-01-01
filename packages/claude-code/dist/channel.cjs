@@ -17095,9 +17095,14 @@ function ensureDir(dir, root) {
 }
 function writeSecret(file, data) {
   const tmp = `${file}.${(0, import_node_crypto.randomBytes)(6).toString("hex")}.tmp`;
-  (0, import_node_fs.writeFileSync)(tmp, data, { mode: 384 });
-  (0, import_node_fs.chmodSync)(tmp, 384);
-  (0, import_node_fs.renameSync)(tmp, file);
+  try {
+    (0, import_node_fs.writeFileSync)(tmp, data, { mode: 384 });
+    (0, import_node_fs.chmodSync)(tmp, 384);
+    (0, import_node_fs.renameSync)(tmp, file);
+  } catch (e) {
+    (0, import_node_fs.rmSync)(tmp, { force: true });
+    throw e;
+  }
 }
 function fileName(conversationId) {
   const safe = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(conversationId) && !conversationId.includes("..");
@@ -17140,6 +17145,56 @@ function clearState(runtime, conversationId, opts) {
 function configPath(opts) {
   return (0, import_node_path.join)(remoteDir(opts), "config.json");
 }
+var DEFAULT_PORTS = { "http:": "80", "https:": "443" };
+var PLAIN_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/[\]-]+$/i;
+function brokerOrigin(url) {
+  if (/[^!-~]|\\/.test(url)) return null;
+  const authority = /^https?:\/\/([^/?#]*)/i.exec(url)?.[1];
+  if (authority === void 0) return null;
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "").toLowerCase();
+  if (host.includes("%") || /%2e/i.test(url)) return null;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const port = u.port || DEFAULT_PORTS[u.protocol];
+  if (port === "0") return null;
+  const path = u.pathname.replace(/\/+$/, "").replace(/\/mcp$/, "");
+  return JSON.stringify([u.protocol, host, port, path]);
+}
+function sameBroker(a, b) {
+  const first = brokerOrigin(a);
+  return first !== null && first === brokerOrigin(b);
+}
+function refuseQuery(url) {
+  if (/[?#]/.test(url)) throw new ConfigError('The broker address must not contain "?" or "#".');
+}
+var baseAddress = (url) => url.replace(/\/+$/, "").replace(/(:\/\/[^/]+.*)\/mcp$/, "$1");
+var PUBLIC_BROKER = "https://broker.sessionweave.com";
+function skillBroker(savedUrl) {
+  if (!PLAIN_URL_RE.test(savedUrl) || !sameBroker(savedUrl, savedUrl)) return PUBLIC_BROKER;
+  const { protocol, hostname: hostname3 } = new URL(savedUrl);
+  const local = hostname3 === "localhost" || hostname3 === "[::1]" || /^127\.\d+\.\d+\.\d+$/.test(hostname3);
+  return protocol === "https:" || local ? baseAddress(savedUrl) : PUBLIC_BROKER;
+}
+function envHost(envUrl) {
+  const host = PLAIN_URL_RE.test(envUrl) && sameBroker(envUrl, envUrl) ? new URL(envUrl).host : "";
+  return host && host.length <= 100 ? host : "another address";
+}
+function reportedUrl(envUrl, skill) {
+  if (!envUrl || sameBroker(envUrl, skill)) return "";
+  return ` SW_URL is set to ${envHost(envUrl)}: use it only if it is your broker.`;
+}
+var NO_HOST = "an invalid address";
+function shownHost(url) {
+  try {
+    return new URL(url).host || NO_HOST;
+  } catch {
+    return NO_HOST;
+  }
+}
 function loadConfig(opts) {
   const env = opts?.env ?? process.env;
   let file = {};
@@ -17149,14 +17204,31 @@ function loadConfig(opts) {
   } catch (e) {
     fileBroken = e.code !== "ENOENT";
   }
-  const brokerUrl = env.SW_URL || (typeof file.broker_url === "string" ? file.broker_url : "");
-  const accountToken = env.SW_ACCOUNT_TOKEN || (typeof file.account_token === "string" ? file.account_token : "");
+  const savedUrl = typeof file.broker_url === "string" ? file.broker_url.trim() : "";
+  const token = typeof file.account_token === "string" ? file.account_token.trim() : "";
+  const savedToken = /^[!-~]+$/.test(token) ? token : "";
+  const envUrl = env.SW_URL?.trim() ?? "";
+  const brokerUrl = envUrl || savedUrl;
+  refuseQuery(brokerUrl);
+  let accountToken = env.SW_ACCOUNT_TOKEN || "";
+  if (!accountToken && savedUrl && savedToken) {
+    refuseQuery(savedUrl);
+    if (envUrl && !sameBroker(envUrl, savedUrl)) {
+      const savedHost = shownHost(savedUrl);
+      const what = shownHost(envUrl) === savedHost && savedHost !== NO_HOST ? `SW_URL and the saved token are both for ${savedHost}, but with a different scheme or path.` : `SW_URL points to ${envHost(envUrl)}, but the saved token belongs to ${savedHost}.`;
+      throw new ConfigError(
+        `${what} Unset SW_URL, or connect this machine to that broker with "cd ~ && npx -y @sessionweave/setup login --broker <broker URL>" and try again.`
+      );
+    }
+    accountToken = savedToken;
+  }
   if (!brokerUrl || !accountToken) {
+    const skill = skillBroker(savedUrl);
     throw new ConfigError(
-      "SessionWeave remote control is not set up on this machine. Open the Cockpit \u2192 Remote sessions \u2192 Connect an agent, paste the line it gives you in a terminal on this machine, then run the command again" + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; the pasted line replaces it)` : "") + "."
+      `SessionWeave is not set up on this machine. Tell your agent: Install SessionWeave: read ${skill}/skill.md and follow "Set up this machine". Or run cd ~ && npx -y @sessionweave/setup --broker ${skill} in a terminal, then run the command again` + (fileBroken ? ` (the existing ${configPath(opts)} is unreadable or not valid JSON; setup replaces it)` : "") + "." + reportedUrl(envUrl, skill)
     );
   }
-  return { brokerUrl: brokerUrl.replace(/\/+$/, ""), accountToken };
+  return { brokerUrl: baseAddress(brokerUrl), accountToken };
 }
 
 // ../core/src/approval-text.ts
@@ -23095,7 +23167,7 @@ function previewMatches(preview, input) {
 }
 function createChannel(deps) {
   const server = new Server(
-    { name: "sessionweave", version: "0.1.0" },
+    { name: "sessionweave", version: "0.2.0" },
     {
       capabilities: { experimental: { "claude/channel": {}, "claude/channel/permission": {} }, tools: {} },
       instructions: INSTRUCTIONS

@@ -1,6 +1,6 @@
 {
   "name": "@sessionweave/claude-code",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Claude Code plugin: follow and drive a Claude Code session from the SessionWeave Cockpit",
   "license": "Apache-2.0",
@@ -12,7 +12,7 @@
     "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/*.test.ts\""
   },
   "dependencies": {
-    "@sessionweave/remote-core": "0.1.0"
+    "@sessionweave/remote-core": "0.2.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",

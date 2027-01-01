@@ -31,6 +31,6 @@ Installed from a Git clone before? Delete `~/.config/opencode/plugins/sessionwea
 - opencode shares one background server between TUIs; the plugin keeps one remote session per opencode session inside it.
 - Notices (on, off, errors) are non-user messages. The answer to a command runs a short model turn so it shows at once; later notices show when the session next runs, because a plugin cannot draw a toast.
 - Permission requests of subagent sessions are not relayed. The first answer (Cockpit or opencode's own prompt) wins.
-- The token in `~/.sessionweave/remote/config.json` is an agent token: among remote sessions it controls only the ones this plugin registered (it can list the others and message them); it is still a normal account token for the rest of your account. `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file silently. After replacing it, restart opencode so the plugin registers again.
+- The token in `~/.sessionweave/remote/config.json` is an agent token: among remote sessions it controls only the ones this plugin registered (it can list the others and message them); it is still a normal account token for the rest of your account. `SW_URL` / `SW_ACCOUNT_TOKEN` in the environment override the file silently. The saved token is used only for the broker saved with it: if `SW_URL` names another one, the command stops and says so. `SW_ACCOUNT_TOKEN` always wins over the file. After replacing it, restart opencode so the plugin registers again.
 
 More (resume details, permissions, development): [docs/internals.md](docs/internals.md).

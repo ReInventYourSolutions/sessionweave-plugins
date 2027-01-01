@@ -1,6 +1,6 @@
 {
   "name": "@sessionweave/remote-core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared client for SessionWeave remote session control plugins",
   "license": "Apache-2.0",
   "repository": {

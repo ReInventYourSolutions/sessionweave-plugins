@@ -26,7 +26,17 @@ export declare function clearState(runtime: string, conversationId: string, opts
 export declare function configPath(opts?: StateOptions): string;
 /** Written by the skill setup: `{broker_url, account_token}`, mode 0600. */
 export declare function saveConfig(cfg: ConfigFile, opts?: StateOptions): void;
-/** SW_URL / SW_ACCOUNT_TOKEN win over the config file. Error messages never include secrets. */
+/** `~/.sessionweave/remote/<name>`: mode 0600, written whole or not at all. */
+export declare function writePrivateFile(name: string, data: string, opts?: StateOptions): void;
+/**
+ * Whether two URLs name the same broker: same scheme, host (any case), effective port and path, ignoring trailing `/`
+ * and then one trailing `/mcp`. False when either is not an http(s) URL.
+ */
+export declare function sameBroker(a: string, b: string): boolean;
+/**
+ * SW_URL / SW_ACCOUNT_TOKEN win over the config file. The saved token is used only for the broker saved with it: with
+ * SW_URL naming another one this throws. Error messages never include secrets.
+ */
 export declare function loadConfig(opts?: StateOptions & {
     env?: Record<string, string | undefined>;
 }): Config;
