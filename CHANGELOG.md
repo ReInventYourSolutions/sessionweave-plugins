@@ -3,7 +3,7 @@
 `@sessionweave/remote-core` and the Claude Code, opencode and pi plugins. The setup command has its own
 [changelog](packages/setup/CHANGELOG.md).
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2027-01-01)
 
 Update the plugin: 0.1.x sent the saved account token to whatever broker `SW_URL` named. A token saved for one
 broker could reach another one.
